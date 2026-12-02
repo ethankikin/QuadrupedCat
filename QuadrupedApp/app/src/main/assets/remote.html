@@ -69,6 +69,7 @@
       <button id="bWalk">Walk test</button>
       <button id="bAuto">Auto (depth)</button>
       <button id="bLevel">Level</button>
+      <button id="bGait">Gait: trot</button>
       <button id="bZero">All to 0</button>
       <button id="bCal">Calibrate level</button>
     </div>
@@ -198,6 +199,8 @@ function render() {
   $("bWalk").className = st.walkTest ? "on" : "";
   $("bAuto").className = st.auto ? "on" : "";
   $("bLevel").className = st.level ? "on" : "";
+  $("bGait").className = st.crawl ? "on" : "";
+  $("bGait").textContent = st.crawl ? "Gait: crawl" : "Gait: trot";
   $("bZero").className = st.zero ? "on" : "";
 }
 
@@ -207,6 +210,7 @@ $("bEnable").onclick = () => act(st && st.servos ? "disable" : "enable");
 $("bWalk").onclick = () => act(st && st.walkTest ? "walktestOff" : "walktest");
 $("bAuto").onclick = () => act(st && st.auto ? "autoOff" : "auto");
 $("bLevel").onclick = () => act(st && st.level ? "levelOff" : "level");
+$("bGait").onclick = () => act(st && st.crawl ? "trot" : "crawl");
 $("bZero").onclick = () => act(st && st.zero ? "zeroOff" : "zero");
 $("bCal").onclick = () => act("calibrate");
 $("bClear").onclick = () => { trail.length = 0; };

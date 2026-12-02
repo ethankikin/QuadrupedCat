@@ -35,6 +35,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private lateinit var toggle: Button
     private lateinit var walkTestBtn: Button
     private lateinit var levelBtn: Button
+    private lateinit var gaitBtn: Button
     private lateinit var autoBtn: Button
     /** When true the legs follow the depth planner's commands; off by default so the robot stays put. */
     @Volatile private var autoDrive = false
@@ -85,6 +86,10 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             text = "Level: off"
             setOnClickListener { setLevel(!controller.balance) }
         }
+        gaitBtn = Button(this).apply {
+            text = "Gait: trot"
+            setOnClickListener { setCrawl(!controller.crawl) }
+        }
         zeroBtn = Button(this).apply {
             text = "All to 0"
             setOnClickListener { setZero(!controller.holdZero) }
@@ -106,6 +111,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 orientation = LinearLayout.HORIZONTAL
                 addView(autoBtn)
                 addView(walkTestBtn)
+                addView(gaitBtn)
                 addView(levelBtn)
                 addView(calibrate)
                 addView(toggle)
@@ -136,6 +142,11 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private fun setLevel(on: Boolean) {
         controller.balance = on
         runOnUiThread { levelBtn.text = if (on) "Level: ON" else "Level: off" }
+    }
+
+    private fun setCrawl(on: Boolean) {
+        controller.crawl = on
+        runOnUiThread { gaitBtn.text = if (on) "Gait: crawl" else "Gait: trot" }
     }
 
     private fun setZero(on: Boolean) {
@@ -174,6 +185,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 "autoOff" -> setAuto(false)
                 "level" -> setLevel(true)
                 "levelOff" -> setLevel(false)
+                "crawl" -> setCrawl(true)
+                "trot" -> setCrawl(false)
                 "calibrate" -> tilt.calibrate()
                 else -> return "unknown action"
             }
@@ -284,6 +297,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             put("tracking", trackingState)
             put("servos", controller.enabled)
             put("walkTest", walkTest)
+            put("crawl", controller.crawl)
             put("auto", autoDrive)
             put("level", controller.balance)
             put("zero", controller.holdZero)

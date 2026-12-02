@@ -19,6 +19,11 @@ class Controller(private val arduino: ArduinoLink, private val tilt: TiltSensor)
     /** When true, sends all 8 joints at angle 0 and ignores the gait, whether or not [enabled]. */
     @Volatile var holdZero = false
 
+    /** Gait style: false = trot (diagonal pairs), true = crawl (one leg at a time). */
+    var crawl: Boolean
+        get() = gait.crawl
+        set(v) { gait.crawl = v }
+
     /** Tilt leveling. Off by default: it relies on the phone mounting assumed in TiltSensor. */
     @Volatile var balance = false
 
