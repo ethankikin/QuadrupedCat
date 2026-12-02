@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Quadruped Cat</title>
+<style>
+  :root { --bg:#14171c; --panel:#1d222a; --line:#2c333d; --fg:#e6e9ee; --dim:#8b95a3;
+          --ok:#4caf50; --warn:#ffb300; --bad:#e53935; --acc:#4da3ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui,sans-serif;
+         -webkit-user-select:none; user-select:none; touch-action:manipulation; }
+  header { display:flex; align-items:center; gap:12px; padding:10px 14px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; flex:1; }
+  .pill { padding:3px 10px; border-radius:999px; background:var(--line); font-size:12px; }
+  .pill.ok { background:#1f4d27; } .pill.bad { background:#6b1f1d; } .pill.warn { background:#5a4510; }
+  main { display:grid; gap:12px; padding:12px; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; }
+  h2 { font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--dim); margin:0 0 8px; }
+  table { width:100%; border-collapse:collapse; }
+  td { padding:2px 0; } td:first-child { color:var(--dim); width:42%; }
+  td.v { font-variant-numeric:tabular-nums; word-break:break-all; }
+  .btns { display:flex; flex-wrap:wrap; gap:8px; }
+  button { background:#2a323d; color:var(--fg); border:1px solid #3a4452; border-radius:8px;
+           padding:10px 14px; font:inherit; cursor:pointer; }
+  button:active { background:#38424f; }
+  button.on { background:#1f4d27; border-color:#2f7a3b; }
+  button.stop { background:#8c1c1a; border-color:#c33; font-weight:700; flex:1 1 100%; padding:16px; font-size:16px; }
+  canvas { width:100%; background:#10131700; border-radius:8px; display:block; touch-action:none; }
+  .bar { height:14px; background:#10131a; border-radius:4px; overflow:hidden; margin:2px 0 6px; }
+  .bar > div { height:100%; background:var(--ok); width:0; }
+  #login { position:fixed; inset:0; background:var(--bg); display:flex; flex-direction:column;
+           align-items:center; justify-content:center; gap:12px; z-index:10; }
+  #login input { font-size:22px; width:10em; text-align:center; padding:10px; border-radius:8px;
+                 border:1px solid var(--line); background:var(--panel); color:var(--fg); }
+  .hint { color:var(--dim); font-size:12px; }
+  .joywrap { display:flex; gap:12px; align-items:center; justify-content:center; }
+</style>
+</head>
+<body>
+
+<div id="login">
+  <h1>Quadruped Cat</h1>
+  <div>Enter the code shown on the robot's phone screen</div>
+  <input id="code" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off">
+  <button id="go">Connect</button>
+  <div class="hint" id="loginErr"></div>
+</div>
+
+<header>
+  <h1>Quadruped Cat</h1>
+  <span class="pill" id="pLink">link ?</span>
+  <span class="pill" id="pUsb">usb ?</span>
+  <span class="pill" id="pTrack">tracking ?</span>
+</header>
+
+<main>
+  <section>
+    <h2>Drive</h2>
+    <div class="joywrap">
+      <canvas id="joy" width="240" height="240" style="max-width:240px"></canvas>
+    </div>
+    <div class="hint" style="text-align:center;margin:6px 0">
+      Drag the stick, or use W / S to walk and A / D to turn. Space = stop.
+    </div>
+    <div class="btns">
+      <button class="stop" id="bStop">STOP</button>
+      <button id="bEnable">Enable servos</button>
+      <button id="bWalk">Walk test</button>
+      <button id="bAuto">Auto (depth)</button>
+      <button id="bLevel">Level</button>
+      <button id="bZero">All to 0</button>
+      <button id="bCal">Calibrate level</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Map (path of the phone)</h2>
+    <canvas id="map" width="480" height="360"></canvas>
+    <div class="btns" style="margin-top:8px">
+      <button id="bClear">Clear path</button>
+      <span class="hint" id="mapInfo"></span>
+    </div>
+  </section>
+
+  <section>
+    <h2>Robot</h2>
+    <table>
+      <tr><td>Command</td><td class="v" id="tCmd">-</td></tr>
+      <tr><td>Tilt (pitch / roll)</td><td class="v" id="tTilt">-</td></tr>
+      <tr><td>Pose x / y / z (m)</td><td class="v" id="tPose">-</td></tr>
+      <tr><td>Heading</td><td class="v" id="tYaw">-</td></tr>
+      <tr><td>Mode</td><td class="v" id="tMode">-</td></tr>
+    </table>
+    <h2 style="margin-top:12px">Obstacle clearance</h2>
+    <div class="hint">left</div><div class="bar"><div id="cL"></div></div>
+    <div class="hint">centre</div><div class="bar"><div id="cC"></div></div>
+    <div class="hint">right</div><div class="bar"><div id="cR"></div></div>
+  </section>
+
+  <section>
+    <h2>Legs (joint angles, degrees)</h2>
+    <table id="legs"></table>
+  </section>
+
+  <section>
+    <h2>USB link to the Arduino</h2>
+    <table>
+      <tr><td>Status</td><td class="v" id="uNote">-</td></tr>
+      <tr><td>Sent / retries</td><td class="v" id="uSent">-</td></tr>
+      <tr><td>Connects / drops</td><td class="v" id="uConn">-</td></tr>
+      <tr><td>Last USB event</td><td class="v" id="uEvt">-</td></tr>
+      <tr><td>Last sent</td><td class="v" id="uTx">-</td></tr>
+      <tr><td>From Arduino</td><td class="v" id="uRx">-</td></tr>
+    </table>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let code = localStorage.getItem("code") || "";
+let st = null, lastOk = 0;
+const trail = [];            // [x, z] samples of the phone's path
+
+// ---------- calls ----------
+async function api(path, params) {
+  const q = new URLSearchParams({ k: code, ...(params || {}) });
+  const r = await fetch("/api/" + path + "?" + q, { cache: "no-store" });
+  if (r.status === 401) throw new Error("bad code");
+  return r.json();
+}
+const act = a => api("act", { a }).catch(() => {});
+
+// ---------- login ----------
+async function tryLogin() {
+  code = $("code").value.trim() || code;
+  try {
+    await api("state");
+    localStorage.setItem("code", code);
+    $("login").style.display = "none";
+    start();
+  } catch (e) {
+    $("loginErr").textContent = e.message === "bad code" ? "Wrong code." : "Can't reach the robot.";
+  }
+}
+$("go").onclick = tryLogin;
+$("code").addEventListener("keydown", e => { if (e.key === "Enter") tryLogin(); });
+if (code) { $("code").value = code; tryLogin(); }
+
+// ---------- state polling ----------
+function start() { setInterval(poll, 200); setInterval(sendDrive, 100); draw(); }
+
+async function poll() {
+  try {
+    st = await api("state");
+    lastOk = Date.now();
+    if (st.pose) {
+      const p = [st.pose[0], st.pose[2]];
+      const l = trail[trail.length - 1];
+      if (!l || Math.hypot(p[0] - l[0], p[1] - l[1]) > 0.02) {
+        trail.push(p); if (trail.length > 3000) trail.shift();
+      }
+    }
+    render();
+  } catch (e) { render(); }
+}
+
+const set = (id, v) => { $(id).textContent = v; };
+const pill = (id, text, cls) => { const e = $(id); e.textContent = text; e.className = "pill " + cls; };
+
+function render() {
+  const alive = Date.now() - lastOk < 1500;
+  pill("pLink", alive ? "link ok" : "LINK LOST", alive ? "ok" : "bad");
+  if (!st || !alive) return;
+  pill("pUsb", st.usb ? "usb ok" : "usb down", st.usb ? "ok" : "bad");
+  pill("pTrack", st.tracking.toLowerCase(), st.tracking === "TRACKING" ? "ok" : "warn");
+  set("tCmd", `vx ${st.vx.toFixed(2)}   wz ${st.wz.toFixed(2)}` + (st.remoteFresh ? "   (remote)" : ""));
+  set("tTilt", `${st.pitch.toFixed(1)}° / ${st.roll.toFixed(1)}°`);
+  set("tPose", st.pose.map(v => v.toFixed(2)).join(" / "));
+  set("tYaw", `${st.yaw.toFixed(0)}°`);
+  set("tMode", [st.servos ? "servos ON" : "servos off", st.walkTest ? "walk test" : "", st.auto ? "auto" : "",
+                st.level ? "level" : "", st.zero ? "zero" : ""].filter(Boolean).join(", "));
+  for (const [id, v] of [["cL", st.clear[0]], ["cC", st.clear[1]], ["cR", st.clear[2]]]) {
+    const e = $(id); const w = Math.min(v / 3, 1) * 100;
+    e.style.width = w + "%"; e.style.background = v < 0.45 ? "var(--bad)" : v < 1.2 ? "var(--warn)" : "var(--ok)";
+  }
+  const names = ["FL", "FR", "RL", "RR"];
+  $("legs").innerHTML = "<tr><td></td><td>hip</td><td>knee</td></tr>" +
+    names.map((n, i) => `<tr><td>${n}</td><td class="v">${st.angles[i*2].toFixed(1)}</td><td class="v">${st.angles[i*2+1].toFixed(1)}</td></tr>`).join("");
+  set("uNote", st.usbNote);
+  set("uSent", `${st.sent} / ${st.retries}`);
+  set("uConn", `${st.connects} / ${st.drops}`);
+  set("uEvt", st.usbEvent);
+  set("uTx", st.tx || "-"); set("uRx", st.rx || "-");
+  $("bEnable").textContent = st.servos ? "Disable servos" : "Enable servos";
+  $("bEnable").className = st.servos ? "on" : "";
+  $("bWalk").className = st.walkTest ? "on" : "";
+  $("bAuto").className = st.auto ? "on" : "";
+  $("bLevel").className = st.level ? "on" : "";
+  $("bZero").className = st.zero ? "on" : "";
+}
+
+// ---------- buttons ----------
+$("bStop").onclick = () => { drive.vx = 0; drive.wz = 0; act("stop"); };
+$("bEnable").onclick = () => act(st && st.servos ? "disable" : "enable");
+$("bWalk").onclick = () => act(st && st.walkTest ? "walktestOff" : "walktest");
+$("bAuto").onclick = () => act(st && st.auto ? "autoOff" : "auto");
+$("bLevel").onclick = () => act(st && st.level ? "levelOff" : "level");
+$("bZero").onclick = () => act(st && st.zero ? "zeroOff" : "zero");
+$("bCal").onclick = () => act("calibrate");
+$("bClear").onclick = () => { trail.length = 0; };
+
+// ---------- driving ----------
+// vx: forward +, wz: turn left +. The page re-sends the command 10x a second; the robot treats
+// anything older than half a second as "released", so if this page or the Wi-Fi dies it stops.
+const drive = { vx: 0, wz: 0, active: false };
+let sentZero = true;
+function sendDrive() {
+  const moving = drive.vx !== 0 || drive.wz !== 0;
+  if (!moving && sentZero) return;            // stay quiet while idle
+  api("drive", { vx: drive.vx.toFixed(2), wz: drive.wz.toFixed(2) }).catch(() => {});
+  sentZero = !moving;
+}
+
+const joy = $("joy"), jc = joy.getContext("2d");
+const R = 100;
+let stick = { x: 0, y: 0 };
+function drawJoy() {
+  const w = joy.width, h = joy.height, cx = w / 2, cy = h / 2;
+  jc.clearRect(0, 0, w, h);
+  jc.strokeStyle = "#3a4452"; jc.lineWidth = 2;
+  jc.beginPath(); jc.arc(cx, cy, R, 0, 7); jc.stroke();
+  jc.beginPath(); jc.moveTo(cx - R, cy); jc.lineTo(cx + R, cy); jc.moveTo(cx, cy - R); jc.lineTo(cx, cy + R); jc.stroke();
+  jc.fillStyle = drive.active ? "#4da3ff" : "#5b6675";
+  jc.beginPath(); jc.arc(cx + stick.x * R, cy + stick.y * R, 26, 0, 7); jc.fill();
+}
+function joyMove(e) {
+  const r = joy.getBoundingClientRect();
+  const sx = joy.width / r.width;
+  let x = ((e.clientX - r.left) * sx - joy.width / 2) / R;
+  let y = ((e.clientY - r.top) * sx - joy.height / 2) / R;
+  const m = Math.hypot(x, y); if (m > 1) { x /= m; y /= m; }
+  stick = { x, y };
+  drive.vx = Math.round(-y * 100) / 100;       // up = forward
+  drive.wz = Math.round(-x * 100) / 100;       // left = turn left
+  drawJoy();
+}
+function joyEnd() { drive.active = false; stick = { x: 0, y: 0 }; drive.vx = 0; drive.wz = 0; drawJoy(); }
+joy.addEventListener("pointerdown", e => { joy.setPointerCapture(e.pointerId); drive.active = true; joyMove(e); });
+joy.addEventListener("pointermove", e => { if (drive.active) joyMove(e); });
+joy.addEventListener("pointerup", joyEnd);
+joy.addEventListener("pointercancel", joyEnd);
+drawJoy();
+
+// keyboard: hold W/S/A/D or the arrow keys
+const keys = new Set();
+function keyDrive() {
+  drive.vx = (keys.has("w") || keys.has("arrowup") ? 1 : 0) - (keys.has("s") || keys.has("arrowdown") ? 1 : 0);
+  drive.wz = (keys.has("a") || keys.has("arrowleft") ? 1 : 0) - (keys.has("d") || keys.has("arrowright") ? 1 : 0);
+}
+addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") return;
+  const k = e.key.toLowerCase();
+  if (k === " ") { e.preventDefault(); keys.clear(); drive.vx = 0; drive.wz = 0; act("stop"); return; }
+  if (["w","a","s","d","arrowup","arrowdown","arrowleft","arrowright"].includes(k)) { e.preventDefault(); keys.add(k); keyDrive(); }
+});
+addEventListener("keyup", e => { keys.delete(e.key.toLowerCase()); keyDrive(); });
+addEventListener("blur", () => { keys.clear(); keyDrive(); });
+
+// ---------- map ----------
+const map = $("map"), mc = map.getContext("2d");
+function draw() {
+  requestAnimationFrame(draw);
+  const w = map.width, h = map.height;
+  mc.clearRect(0, 0, w, h);
+  mc.fillStyle = "#10131a"; mc.fillRect(0, 0, w, h);
+  const cur = trail.length ? trail[trail.length - 1] : [0, 0];
+  // fit the path, keeping at least a 2 m window, centred on the robot's start and current spot
+  let minX = Math.min(-1, ...trail.map(p => p[0])), maxX = Math.max(1, ...trail.map(p => p[0]));
+  let minZ = Math.min(-1, ...trail.map(p => p[1])), maxZ = Math.max(1, ...trail.map(p => p[1]));
+  const span = Math.max(maxX - minX, maxZ - minZ) * 1.2;
+  const scale = Math.min(w, h) / span;
+  const mx = (minX + maxX) / 2, mz = (minZ + maxZ) / 2;
+  // forward (−z in ARCore) is up the page
+  const X = x => w / 2 + (x - mx) * scale, Y = z => h / 2 + (z - mz) * scale;
+  // grid, 0.5 m
+  mc.strokeStyle = "#1c222b"; mc.lineWidth = 1;
+  const step = 0.5;
+  for (let g = Math.floor((mx - span) / step) * step; g < mx + span; g += step) { mc.beginPath(); mc.moveTo(X(g), 0); mc.lineTo(X(g), h); mc.stroke(); }
+  for (let g = Math.floor((mz - span) / step) * step; g < mz + span; g += step) { mc.beginPath(); mc.moveTo(0, Y(g)); mc.lineTo(w, Y(g)); mc.stroke(); }
+  mc.strokeStyle = "#4da3ff"; mc.lineWidth = 2; mc.beginPath();
+  trail.forEach((p, i) => i ? mc.lineTo(X(p[0]), Y(p[1])) : mc.moveTo(X(p[0]), Y(p[1])));
+  mc.stroke();
+  mc.fillStyle = "#4caf50"; mc.beginPath(); mc.arc(X(0), Y(0), 5, 0, 7); mc.fill();
+  if (st) {                                    // robot marker with heading
+    const a = st.yaw * Math.PI / 180, px = X(cur[0]), py = Y(cur[1]);
+    mc.save(); mc.translate(px, py); mc.rotate(a);
+    mc.fillStyle = "#ffb300"; mc.beginPath(); mc.moveTo(0, -12); mc.lineTo(8, 9); mc.lineTo(-8, 9); mc.closePath(); mc.fill();
+    mc.restore();
+  }
+  $("mapInfo").textContent = `${span.toFixed(1)} m across · ARCore drifts over time`;
+}
+</script>
+</body>
+</html>

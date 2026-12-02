@@ -22,7 +22,7 @@ class Gait {
 
     /**
      * @param legZOffset per-leg change in leg length (mm, + = longer) used for leveling
-     * @return 8 servo angles in degrees: [hipFL, kneeFL, hipFR, kneeFR, hipRL, kneeRL, hipRR, kneeRR]
+     * @return 8 joint angles in logical degrees (see Kinematics): [hipFL, kneeFL, hipFR, kneeFR, hipRL, kneeRL, hipRR, kneeRR]
      */
     fun step(dt: Float, cmd: Command, legZOffset: FloatArray): FloatArray {
         val moving = max(abs(cmd.vx), abs(cmd.wz)) > 0.05f
@@ -58,7 +58,7 @@ class Gait {
         val out = FloatArray(8)
         for (l in 0 until 4) {
             val (x, z) = foot(l)
-            val servo = Kinematics.toServo(l, Kinematics.ik(x, z))
+            val servo = Kinematics.ik(x, z)
             out[l * 2] = servo[0]
             out[l * 2 + 1] = servo[1]
         }

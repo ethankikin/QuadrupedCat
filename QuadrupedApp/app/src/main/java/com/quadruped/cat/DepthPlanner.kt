@@ -21,6 +21,10 @@ class DepthPlanner(
         const val BAND_TOP = 0.35f
         const val BAND_BOTTOM = 0.75f
         const val DEFAULT_MIN_CONFIDENCE = 0.3f
+        /** A pixel is floor if it is farther than this fraction of the expected floor depth. */
+        const val FLOOR_TOLERANCE = 0.75f
+        /** Distance (mm) assigned to floor pixels: effectively "nothing in the way". */
+        const val FREE_MM = 4000
 
         /** DEPTH16 confidence from the top 3 bits: 0 = 100%, 1 = 0%, 2..7 = (n-1)/7. */
         fun confidence(raw3: Int): Float = when (raw3) {
@@ -35,8 +39,19 @@ class DepthPlanner(
     var lastCentre = 0f; private set
     var lastRight = 0f; private set
 
-    /** @param depth the plane buffer of a DEPTH16 image (little-endian shorts). */
-    fun plan(depth: ShortBuffer, width: Int, height: Int, rowStrideShorts: Int): Command {
+    // Per-row z-depth (mm) at which the floor would appear, or 0 if that row can't see the floor.
+    private var floorDepthMm = FloatArray(0)
+
+    /**
+     * @param depth the plane buffer of a DEPTH16 image (little-endian shorts).
+     * @param focalYPerHeight camera vertical focal length divided by the camera image height
+     *        (from ARCore's image intrinsics); 0 disables floor rejection.
+     */
+    fun plan(
+        depth: ShortBuffer, width: Int, height: Int, rowStrideShorts: Int,
+        focalYPerHeight: Float = 0f,
+    ): Command {
+        buildFloorTable(height, focalYPerHeight)
         val y0 = (height * BAND_TOP).toInt()
         val y1 = (height * BAND_BOTTOM).toInt()
         val third = width / 3
@@ -57,19 +72,44 @@ class DepthPlanner(
         return Command(speed, 0f, 0.5f * steer)
     }
 
-    /** 20th-percentile distance in metres of valid, confident pixels in the sector. */
+    /**
+     * For every image row, the z-depth at which the flat floor would be seen. A ray t = (row -
+     * centre) / focal below the optical axis, with the camera pitched down by theta, drops
+     * t*cos(theta) + sin(theta) per unit of z, so it meets the floor at z = height / that.
+     */
+    private fun buildFloorTable(height: Int, focalYPerHeight: Float) {
+        if (floorDepthMm.size != height) floorDepthMm = FloatArray(height)
+        val focalPx = focalYPerHeight * height
+        val theta = Math.toRadians(RobotConfig.CAM_PITCH_DOWN_DEG.toDouble())
+        for (row in 0 until height) {
+            floorDepthMm[row] = 0f
+            if (focalPx <= 0f) continue
+            val t = (row + 0.5f - height / 2f) / focalPx
+            val drop = t * Math.cos(theta).toFloat() + Math.sin(theta).toFloat()
+            if (drop > 0.05f) floorDepthMm[row] = RobotConfig.CAM_HEIGHT_STAND / drop
+        }
+    }
+
+    /**
+     * 20th-percentile distance in metres of valid, confident pixels in the sector. Pixels that
+     * lie on the floor (at, or beyond, the expected floor depth for their row) count as free
+     * space rather than as obstacles.
+     */
     private fun sectorClearance(
         d: ShortBuffer, x0: Int, x1: Int, y0: Int, y1: Int, stride: Int,
     ): Float {
         val samples = ArrayList<Int>()
         var y = y0
         while (y < y1) {
+            val floorMm = floorDepthMm[y]
             var x = x0
             while (x < x1) {
                 val v = d.get(y * stride + x).toInt() and 0xFFFF
                 val mm = v and 0x1FFF
                 val conf = confidence(v shr 13)
-                if (mm > 0 && conf >= minConfidence) samples.add(mm)
+                if (mm > 0 && conf >= minConfidence) {
+                    samples.add(if (floorMm > 0f && mm > FLOOR_TOLERANCE * floorMm) FREE_MM else mm)
+                }
                 x += 2
             }
             y += 2

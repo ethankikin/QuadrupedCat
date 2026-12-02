@@ -6,6 +6,7 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.Surface
 import android.view.WindowManager
@@ -32,6 +33,14 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private lateinit var glView: GLSurfaceView
     private lateinit var status: TextView
     private lateinit var toggle: Button
+    private lateinit var walkTestBtn: Button
+    private lateinit var levelBtn: Button
+    private lateinit var autoBtn: Button
+    /** When true the legs follow the depth planner's commands; off by default so the robot stays put. */
+    @Volatile private var autoDrive = false
+    private lateinit var zeroBtn: Button
+    /** Manual test: walk straight forward at a gentle speed instead of following the depth planner. */
+    @Volatile private var walkTest = false
     private lateinit var depthView: ImageView
     private lateinit var legsView: LegsView
 
@@ -62,10 +71,23 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         controller = Controller(arduino, tilt)
         toggle = Button(this).apply {
             text = "Enable servos"
-            setOnClickListener {
-                controller.enabled = !controller.enabled
-                text = if (controller.enabled) "Disable servos" else "Enable servos"
-            }
+            setOnClickListener { setServos(!controller.enabled) }
+        }
+        walkTestBtn = Button(this).apply {
+            text = "Walk test: off"
+            setOnClickListener { setWalkTest(!walkTest) }
+        }
+        autoBtn = Button(this).apply {
+            text = "Auto: off"
+            setOnClickListener { setAuto(!autoDrive) }
+        }
+        levelBtn = Button(this).apply {
+            text = "Level: off"
+            setOnClickListener { setLevel(!controller.balance) }
+        }
+        zeroBtn = Button(this).apply {
+            text = "All to 0"
+            setOnClickListener { setZero(!controller.holdZero) }
         }
         val calibrate = Button(this).apply {
             text = "Calibrate level"
@@ -82,12 +104,124 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 (440 * density).toInt(), (150 * density).toInt(), Gravity.BOTTOM or Gravity.START))
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
+                addView(autoBtn)
+                addView(walkTestBtn)
+                addView(levelBtn)
                 addView(calibrate)
                 addView(toggle)
+                addView(zeroBtn)
             }, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.END))
         })
+    }
+
+    // --- Switches shared by the on-screen buttons and the browser remote (safe from any thread) ---
+
+    private fun setServos(on: Boolean) {
+        controller.enabled = on
+        runOnUiThread { toggle.text = if (on) "Disable servos" else "Enable servos" }
+    }
+
+    private fun setWalkTest(on: Boolean) {
+        walkTest = on
+        runOnUiThread { walkTestBtn.text = if (on) "Walk test: ON" else "Walk test: off" }
+    }
+
+    private fun setAuto(on: Boolean) {
+        autoDrive = on
+        runOnUiThread { autoBtn.text = if (on) "Auto: ON" else "Auto: off" }
+    }
+
+    private fun setLevel(on: Boolean) {
+        controller.balance = on
+        runOnUiThread { levelBtn.text = if (on) "Level: ON" else "Level: off" }
+    }
+
+    private fun setZero(on: Boolean) {
+        controller.holdZero = on
+        runOnUiThread { zeroBtn.text = if (on) "Zero: ON" else "All to 0" }
+    }
+
+    // --- Browser remote (see RemoteServer.kt) ---
+
+    private var remote: RemoteServer? = null
+    @Volatile private var remoteInfo = "remote: off"
+    @Volatile private var remoteVx = 0f
+    @Volatile private var remoteWz = 0f
+    @Volatile private var remoteMs = 0L
+    @Volatile private var stateJson = "{}"
+    private var lastStateMs = 0L
+
+    private val remoteHost = object : RemoteServer.Host {
+        override fun stateJson() = this@MainActivity.stateJson
+
+        override fun drive(vx: Float, wz: Float) {
+            remoteVx = vx; remoteWz = wz
+            remoteMs = SystemClock.elapsedRealtime()
+        }
+
+        override fun act(name: String): String {
+            when (name) {
+                "enable" -> setServos(true)
+                "disable" -> { stopMotion(); setServos(false) }
+                "stop" -> stopMotion()
+                "zero" -> setZero(true)
+                "zeroOff" -> setZero(false)
+                "walktest" -> setWalkTest(true)
+                "walktestOff" -> setWalkTest(false)
+                "auto" -> setAuto(true)
+                "autoOff" -> setAuto(false)
+                "level" -> setLevel(true)
+                "levelOff" -> setLevel(false)
+                "calibrate" -> tilt.calibrate()
+                else -> return "unknown action"
+            }
+            return name
+        }
+    }
+
+    /** Stops every source of walking; the robot keeps standing if the servos are enabled. */
+    private fun stopMotion() {
+        remoteVx = 0f; remoteWz = 0f; remoteMs = 0L
+        setWalkTest(false)
+        setAuto(false)
+    }
+
+    /** Access code for the remote, generated once and kept so the browser doesn't need a new one. */
+    private fun remoteCode(): String {
+        val prefs = getSharedPreferences("remote", MODE_PRIVATE)
+        prefs.getString("code", null)?.let { return it }
+        val code = "%06d".format(java.security.SecureRandom().nextInt(1_000_000))
+        prefs.edit().putString("code", code).apply()
+        return code
+    }
+
+    /** This phone's IPv4 address on the local network, if it has one. */
+    private fun localIp(): String? = runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }
+            .firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }
+            ?.hostAddress
+    }.getOrNull()
+
+    private fun startRemote() {
+        if (remote != null) return
+        val code = remoteCode()
+        remoteInfo = try {
+            remote = RemoteServer(applicationContext, code, remoteHost).also { it.start() }
+            "remote: http://${localIp() ?: "<phone ip>"}:${RemoteServer.PORT}   code $code"
+        } catch (e: Exception) {
+            remote = null
+            "remote failed: ${e.message}"
+        }
+    }
+
+    private fun stopRemote() {
+        remote?.stop()
+        remote = null
+        remoteInfo = "remote: off"
     }
 
     override fun onResume() {
@@ -115,12 +249,16 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         arduino.start()
         tilt.start()
         controller.start()
+        startRemote()
     }
 
     override fun onPause() {
         super.onPause()
-        controller.enabled = false          // the controller leaves the servos standing
-        toggle.text = "Enable servos"
+        stopRemote()
+        stopMotion()
+        setServos(false)                    // the controller leaves the servos standing
+        setLevel(false)
+        setZero(false)
         controller.stop()
         tilt.stop()
         arduino.stop()
@@ -136,6 +274,38 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, perms, results)
         if (results.firstOrNull() != PackageManager.PERMISSION_GRANTED) finish()
+    }
+
+    /** Snapshot of everything the browser dashboard shows. Non-finite numbers are sent as 0. */
+    private fun buildState(trackingState: String, cmd: Command, pose: FloatArray, yawDeg: Float): String {
+        fun f(x: Float): Double = if (x.isFinite()) x.toDouble() else 0.0
+        fun arr(vararg xs: Float) = org.json.JSONArray().apply { xs.forEach { put(f(it)) } }
+        return org.json.JSONObject().apply {
+            put("tracking", trackingState)
+            put("servos", controller.enabled)
+            put("walkTest", walkTest)
+            put("auto", autoDrive)
+            put("level", controller.balance)
+            put("zero", controller.holdZero)
+            put("remoteFresh", SystemClock.elapsedRealtime() - remoteMs < 500)
+            put("usb", arduino.connected)
+            put("usbNote", arduino.note)
+            put("sent", arduino.sentCount)
+            put("retries", arduino.retries)
+            put("connects", arduino.connects)
+            put("drops", arduino.drops)
+            put("usbEvent", arduino.events)
+            put("tx", arduino.lastSent)
+            put("rx", arduino.lastRx)
+            put("vx", f(cmd.vx))
+            put("wz", f(cmd.wz))
+            put("pitch", f(Math.toDegrees(tilt.pitchUp.toDouble()).toFloat()))
+            put("roll", f(Math.toDegrees(tilt.rollLeftUp.toDouble()).toFloat()))
+            put("pose", arr(pose[0], pose[1], pose[2]))
+            put("yaw", f(yawDeg))
+            put("clear", arr(planner.lastLeft, planner.lastCentre, planner.lastRight))
+            put("angles", arr(*controller.lastAngles))
+        }.toString()
     }
 
     // --- GLSurfaceView.Renderer (runs on the GL thread) ---
@@ -172,7 +342,11 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 val plane = img.planes[0]
                 val stride = plane.rowStride / 2
                 val buf = plane.buffer.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                if (tracking) cmd = planner.plan(buf, img.width, img.height, stride)
+                if (tracking) {
+                    val intr = frame.camera.imageIntrinsics
+                    val focalYPerHeight = intr.focalLength[1] / intr.imageDimensions[1]
+                    cmd = planner.plan(buf, img.width, img.height, stride, focalYPerHeight)
+                }
                 depthBmp = DepthVisualizer.render(buf, img.width, img.height, stride)
             }
             info += "\nclearance L=%.2f C=%.2f R=%.2f m".format(
@@ -180,10 +354,30 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         } catch (e: NotYetAvailableException) {
             info += " (no depth yet - move the phone)"
         }
+        // Who drives the legs: Walk test, then a fresh browser command, then the planner if Auto
+        // is on. A browser command older than 500 ms counts as released, so losing the Wi-Fi
+        // link makes the robot stop walking.
+        val remoteFresh = SystemClock.elapsedRealtime() - remoteMs < 500
+        cmd = when {
+            walkTest -> Command(1.0f, 0f, 0f)
+            remoteFresh -> Command(remoteVx, 0f, remoteWz)
+            autoDrive -> cmd
+            else -> Command.STOP
+        }
         controller.setCommand(cmd)
 
         val p = frame.camera.pose.translation
-        val text = "$info\nusb=${arduino.connected} servos=${controller.enabled}\n" +
+        val zAxis = frame.camera.pose.zAxis       // the camera looks along -Z
+        val yawDeg = Math.toDegrees(Math.atan2(-zAxis[0].toDouble(), zAxis[2].toDouble())).toFloat()
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - lastStateMs > 150) {
+            lastStateMs = nowMs
+            stateJson = buildState(frame.camera.trackingState.name, cmd, p, yawDeg)
+        }
+        val text = "$remoteInfo\n$info\nusb=${arduino.connected} (${arduino.note}) sent=${arduino.sentCount} retries=${arduino.retries} " +
+            "servos=${controller.enabled} walkTest=$walkTest level=${controller.balance}\n" +
+            "link: connects=${arduino.connects} drops=${arduino.drops} usb event: ${arduino.events}\n" +
+            "tx: ${arduino.lastSent}\nrx: ${arduino.lastRx}\n" +
             "cmd vx=%.2f wz=%.2f\ntilt pitch=%.1f roll=%.1f deg\npose x=%.2f y=%.2f z=%.2f".format(
                 cmd.vx, cmd.wz, Math.toDegrees(tilt.pitchUp.toDouble()),
                 Math.toDegrees(tilt.rollLeftUp.toDouble()), p[0], p[1], p[2])

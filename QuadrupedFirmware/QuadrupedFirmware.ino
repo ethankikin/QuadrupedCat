@@ -44,6 +44,7 @@ const float START_DEG[NUM_SERVOS] = {  270,     0,       0,     270,     135,   
 const float END_DEG[NUM_SERVOS]   = {  135,   270,     135,       0,       0,    270,     270,      0 };
 
 const float MAX_DEG_PER_S = 360.0f;   // slew limit
+const float SMOOTH_S = 0.06f;         // time constant of the easing toward each new target
 const unsigned long UPDATE_MS = 10;
 const unsigned long STAT_MS = 1000;
 
@@ -97,6 +98,7 @@ bool parseValues(const char *p, float *vals) {
   for (uint8_t i = 0; i < NUM_SERVOS; i++) {
     vals[i] = strtod(p, &end);
     if (end == p) return false;
+    if (isnan(vals[i]) || isinf(vals[i])) return false;   // "nan"/"inf" would slip past the clamps
     if (i < NUM_SERVOS - 1) {
       if (*end != ',') return false;
       p = end + 1;
@@ -107,7 +109,7 @@ bool parseValues(const char *p, float *vals) {
 
 void attachAll() {
   for (uint8_t i = 0; i < NUM_SERVOS; i++) {
-    currentUs[i] = targetUs[i];
+    currentUs[i] = clampf(targetUs[i], minUs(i), maxUs(i));
     servos[i].writeMicroseconds((int)currentUs[i]);
     servos[i].attach(SERVO_PINS[i], PULSE_MIN_US, PULSE_MAX_US);
   }
@@ -174,9 +176,15 @@ void readSerial() {
 void updateServos(float dt) {
   // MAX_DEG_PER_S expressed in microseconds per second.
   float maxStep = MAX_DEG_PER_S / SERVO_RANGE_DEG * (PULSE_MAX_US - PULSE_MIN_US) * dt;
+  float alpha = 1.0f - expf(-dt / SMOOTH_S);
   for (uint8_t i = 0; i < NUM_SERVOS; i++) {
+    // Ease toward the target (first-order lag) instead of racing there and waiting: the phone
+    // sends a new target every ~40 ms, and without this each joint moves in visible little steps.
     float diff = targetUs[i] - currentUs[i];
-    currentUs[i] += clampf(diff, -maxStep, maxStep);
+    float step = diff * alpha;
+    currentUs[i] += clampf(step, -maxStep, maxStep);
+    // Last line of defence: whatever happened above, never drive a joint outside its travel.
+    currentUs[i] = clampf(currentUs[i], minUs(i), maxUs(i));
     servos[i].writeMicroseconds((int)(currentUs[i] + 0.5f));
   }
 }

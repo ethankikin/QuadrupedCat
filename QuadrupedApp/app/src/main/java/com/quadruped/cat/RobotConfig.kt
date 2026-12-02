@@ -4,30 +4,48 @@ package com.quadruped.cat
  * Robot geometry and tuning. Lengths in mm. Legs are ordered FL, FR, RL, RR; servo order is
  * hip, knee per leg (index = leg * 2 + joint), matching QuadrupedFirmware.ino.
  *
- * The geometry values are PLACEHOLDERS - measure your robot and change them.
+ * Leg and body geometry is measured; gait and balance gains are untuned starting values.
  */
 object RobotConfig {
     // --- Leg geometry ---
     const val L1 = 90f            // hip joint to knee joint (measured: 9 cm)
     const val L2 = 80f            // knee joint to foot (measured: 8 cm)
-    const val STAND_Z = 120f      // hip-to-foot vertical distance when standing (< L1 + L2)
+    const val HIP_GROUND_REST = 16f   // hip axis height above ground with the body resting on it (measured)
+    const val STAND_Z = 120f      // hip-to-foot vertical distance when standing (< L1 + L2); chosen by user
+    // Hip (logical angle, 0..135): rotates in the fore-aft plane. 0 = upper leg horizontal pointing
+    // backward, 90 = straight down, 135 = 45 deg forward of vertical. On the left side it turns
+    // clockwise as seen from the robot's left.
+    // Knee (logical angle, 0..270): 0 = lower leg fully folded against the upper leg, 180 = straight.
+    // Raising it turns the lower leg counterclockwise (seen from the robot's left), so the knee angle
+    // is the interior angle between the two segments. Expected stand (L1 90, L2 80, 120 mm down,
+    // foot under the hip): hip ~48, knee ~90, i.e. the knee points backward. Verified: the robot stands.
 
     // --- Body geometry (hip positions relative to body centre; x forward, y left) ---
-    const val BODY_LENGTH = 150f  // front-rear hip distance
-    const val BODY_WIDTH = 100f   // left-right hip distance
+    // Physical body is 240 x 100 x 45 mm (L x W x H); the values below are the hip AXIS spacing,
+    // not the body outline. Foot tips touch the ground 35 mm outside the body's side edge.
+    const val FOOT_OFFSET_Y = 35f     // sideways foot offset beyond the body edge (measured); used for the leveling lever arm
+    const val BODY_LENGTH = 180f  // front-rear hip distance (measured)
+    const val BODY_WIDTH = 100f   // left-right hip distance (measured)
     val LEG_X = floatArrayOf(0.5f, 0.5f, -0.5f, -0.5f).map { it * BODY_LENGTH }.toFloatArray()
-    val LEG_Y = floatArrayOf(0.5f, -0.5f, 0.5f, -0.5f).map { it * BODY_WIDTH }.toFloatArray()
+    // Left/right lever arm for leveling is where the feet touch the ground: the hip axes plus the sideways foot offset.
+    val LEG_Y = floatArrayOf(1f, -1f, 1f, -1f).map { it * (BODY_WIDTH / 2f + FOOT_OFFSET_Y) }.toFloatArray()
 
-    // --- Servo mapping ---
-    // Assumes servo = SERVO_CENTER when the upper leg points straight down and the knee is
-    // fully extended. Flip a sign if that joint moves the wrong way on a given leg.
-    const val SERVO_CENTER = 90f
-    val HIP_SIGN = floatArrayOf(1f, -1f, 1f, -1f)
-    val KNEE_SIGN = floatArrayOf(1f, -1f, 1f, -1f)
+    // --- Phone / camera mount (measured) ---
+    // Phone in landscape, back camera facing forward, centred on the body, pitched down.
+    const val CAM_HEIGHT_REST = 168f      // camera height above ground with all motors at 0 (body on the ground)
+    const val CAM_OFFSET_LEFT = 55f       // camera is this far left of the robot centreline
+    const val CAM_PITCH_DOWN_DEG = 10f    // optical axis points this far below horizontal
+    // Camera height above the ground when standing: rest height, minus the hip height at rest,
+    // plus the hip-to-foot distance. Assumes the feet are on the ground and the body is level.
+    val CAM_HEIGHT_STAND = CAM_HEIGHT_REST - HIP_GROUND_REST + STAND_Z
+
+    // --- Joint limits (logical degrees, as enforced by the firmware) ---
+    const val HIP_MAX_DEG = 135f
+    const val KNEE_MAX_DEG = 270f
 
     // --- Gait (trot) ---
     const val GAIT_HZ = 1.5f
-    const val STRIDE_MAX = 50f    // foot travel front-to-back at full command
+    const val STRIDE_MAX = 80f    // foot travel front-to-back at full command (was 50; stepping rate unchanged)
     const val STEP_HEIGHT = 25f   // foot lift during swing
 
     // --- Balance (leveling by adjusting leg lengths) ---
