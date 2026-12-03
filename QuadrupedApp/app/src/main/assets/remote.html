@@ -108,6 +108,8 @@
     <div class="btns" style="margin-top:8px">
       <button id="bCancelWp">Cancel waypoints</button>
       <button id="bClear">Clear path</button>
+      <button id="bSetStart">Move green circle here</button>
+      <button id="bResetMap">Reset map origin</button>
       <label class="chk"><input type="checkbox" id="wpQueue"> queue (add instead of replace)</label>
     </div>
     <div class="hint" id="navInfo" style="margin-top:6px"></div>
@@ -171,6 +173,7 @@ const $ = id => document.getElementById(id);
 let code = localStorage.getItem("code") || "";
 let st = null, lastOk = 0;
 const trail = [];            // [x, z] samples of the phone's path
+let origin = [0, 0];         // where the green circle is drawn (a reference mark only; waypoints use ARCore's own coordinates)
 
 // ---------- calls ----------
 async function api(path, params) {
@@ -328,6 +331,10 @@ $("bGait").onclick = () => act(st && st.crawl ? "trot" : "crawl");
 $("bZero").onclick = () => act(st && st.zero ? "zeroOff" : "zero");
 $("bCal").onclick = () => act("calibrate");
 $("bClear").onclick = () => { trail.length = 0; };
+// Restarts ARCore on the phone: position and map start again from zero where the robot is now.
+$("bResetMap").onclick = () => { act("resetmap"); trail.length = 0; origin = [0, 0]; };
+// Puts the green circle where the robot is now (handy for measuring a distance walked).
+$("bSetStart").onclick = () => { if (st && st.pose) origin = [st.pose[0], st.pose[2]]; };
 $("bCancelWp").onclick = () => api("goto", { clear: 1 }).catch(() => {});
 
 // ---------- driving ----------
@@ -409,7 +416,7 @@ function draw() {
   const cur = trail.length ? trail[trail.length - 1] : [0, 0];
   // fit the path, keeping at least a 2 m window, centred on the robot's start and current spot
   const wps = (st && st.wp) || [];
-  const pts = trail.concat(wps);
+  const pts = trail.concat(wps, [origin]);
   let minX = Math.min(-1, ...pts.map(p => p[0])), maxX = Math.max(1, ...pts.map(p => p[0]));
   let minZ = Math.min(-1, ...pts.map(p => p[1])), maxZ = Math.max(1, ...pts.map(p => p[1]));
   const span = Math.max(maxX - minX, maxZ - minZ) * 1.2;
@@ -426,7 +433,7 @@ function draw() {
   mc.strokeStyle = "#4da3ff"; mc.lineWidth = 2; mc.beginPath();
   trail.forEach((p, i) => i ? mc.lineTo(X(p[0]), Y(p[1])) : mc.moveTo(X(p[0]), Y(p[1])));
   mc.stroke();
-  mc.fillStyle = "#4caf50"; mc.beginPath(); mc.arc(X(0), Y(0), 5, 0, 7); mc.fill();
+  mc.fillStyle = "#4caf50"; mc.beginPath(); mc.arc(X(origin[0]), Y(origin[1]), 5, 0, 7); mc.fill();
   if (wps.length) {                            // waypoints: dashed route, numbered markers
     mc.strokeStyle = "#ff6fae"; mc.fillStyle = "#ff6fae"; mc.lineWidth = 2;
     mc.setLineDash([6, 5]); mc.beginPath(); mc.moveTo(X(cur[0]), Y(cur[1]));
@@ -443,7 +450,15 @@ function draw() {
     mc.fillStyle = "#ffb300"; mc.beginPath(); mc.moveTo(0, -12); mc.lineTo(8, 9); mc.lineTo(-8, 9); mc.closePath(); mc.fill();
     mc.restore();
   }
-  $("mapInfo").textContent = `${span.toFixed(1)} m across · ARCore drifts over time`;
+  if (st && st.tracking !== "TRACKING") {          // the phone's position is not reliable right now
+    mc.fillStyle = "rgba(180,30,30,0.35)"; mc.fillRect(0, 0, w, h);
+    mc.fillStyle = "#fff"; mc.font = "bold 16px system-ui"; mc.textAlign = "center";
+    mc.fillText("TRACKING LOST - position is not reliable", w / 2, 28);
+    mc.font = "13px system-ui";
+    mc.fillText("light the room, point the camera at something textured, then Reset map origin", w / 2, 50);
+  }
+  const fromStart = Math.hypot(cur[0] - origin[0], cur[1] - origin[1]);
+  $("mapInfo").textContent = `${fromStart.toFixed(2)} m from the green circle · ${span.toFixed(1)} m across · ARCore drifts over time`;
 }
 </script>
 </body>

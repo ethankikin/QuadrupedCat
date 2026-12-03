@@ -25,10 +25,16 @@ class Gait {
         const val CRAWL_DUTY = 0.75f        // fraction of the cycle each foot is on the ground
         const val SWAY_MM = 12f             // how far the body shifts over the support triangle
         const val SWAY_WIDTH = 0.3f         // phase half-width of each sway bump (wider = smoother)
+        const val TURN_HZ = 1.0f            // step rate when turning on the spot
         val CRAWL_OFFSET = floatArrayOf(0f, 0.5f, 0.25f, 0.75f)   // FL, FR, RL, RR
+        val TROT_OFFSET = floatArrayOf(0f, 0.5f, 0.5f, 0f)
+        // Same timing as CRAWL_OFFSET (RR is 0.75 = -0.25 mod 1), written so that blending from
+        // the trot takes the short way round.
+        val CRAWL_BLEND_OFFSET = floatArrayOf(0f, 0.5f, 0.25f, -0.25f)
     }
 
     private var phase = 0f                  // 0..1
+    private var slow = 0f                   // 0 = trot timing, 1 = crawl timing
     private val stride = FloatArray(4)      // smoothed per-leg stride length (mm, signed)
 
     /** Servo angles for standing still with every leg at STAND_Z. */
@@ -47,18 +53,30 @@ class Gait {
             val target = if (moving) legVx * RobotConfig.STRIDE_MAX else 0f
             stride[l] += (target - stride[l]) * smooth
         }
+        // Turning on the spot with the trot makes the two front feet sweep forward and back
+        // together (the left and right strokes are mirrored and the legs are half a cycle apart).
+        // So turn on the spot with the crawl timing instead: legs step one at a time, front feet
+        // in different directions. [slow] eases 0..1 so the change of timing doesn't jerk.
+        val turningOnSpot = abs(cmd.vx) < 0.2f && abs(cmd.wz) > 0.3f
+        val wantSlow = crawl || turningOnSpot
+        slow += ((if (wantSlow) 1f else 0f) - slow) * (1f - exp(-dt / 0.4f))
+
         // Keep cycling until the stride has faded out so the feet settle onto the ground.
         if (moving || stride.any { abs(it) > 1f }) {
-            phase = (phase + (if (crawl) CRAWL_HZ else RobotConfig.GAIT_HZ) * dt) % 1f
+            val slowHz = if (crawl) CRAWL_HZ else TURN_HZ
+            val hz = RobotConfig.GAIT_HZ + (slowHz - RobotConfig.GAIT_HZ) * slow
+            phase = (phase + hz * dt) % 1f
         }
 
-        val duty = if (crawl) CRAWL_DUTY else 0.5f
+        val duty = 0.5f + (CRAWL_DUTY - 0.5f) * slow
         val maxStride = stride.maxOf { abs(it) }
-        val sway = if (crawl) bodySway(min(1f, maxStride / (RobotConfig.STRIDE_MAX * 0.3f))) else 0f
+        val sway = if (slow > 0.01f) {
+            slow * bodySway(min(1f, maxStride / (RobotConfig.STRIDE_MAX * 0.3f)))
+        } else 0f
 
         return angles { l ->
-            val offset = if (crawl) CRAWL_OFFSET[l] else if (l == 0 || l == 3) 0f else 0.5f
-            val p = (phase + offset) % 1f
+            val offset = TROT_OFFSET[l] + (CRAWL_BLEND_OFFSET[l] - TROT_OFFSET[l]) * slow
+            val p = ((phase + offset) % 1f + 1f) % 1f
             val s = stride[l]
             val activity = min(1f, abs(s) / (RobotConfig.STRIDE_MAX * 0.3f))
             if (p < duty) {                                      // stance: foot slides back

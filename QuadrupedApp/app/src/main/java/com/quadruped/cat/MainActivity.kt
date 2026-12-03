@@ -228,6 +228,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 "autoOff" -> setAuto(false)
                 "level" -> setLevel(true)
                 "levelOff" -> setLevel(false)
+                "resetmap" -> resetSession = true
                 "crawl" -> setCrawl(true)
                 "trot" -> setCrawl(false)
                 "calibrate" -> tilt.calibrate()
@@ -281,6 +282,17 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         remoteInfo = "remote: off"
     }
 
+    private fun newSession(): Session = Session(this).also { s ->
+        s.configure(s.config.apply {
+            depthMode = if (s.isDepthModeSupported(Config.DepthMode.AUTOMATIC))
+                Config.DepthMode.AUTOMATIC else Config.DepthMode.DISABLED
+            updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+        })
+    }
+
+    /** Set from the browser: restart ARCore so the map origin and pose start again from zero. */
+    @Volatile private var resetSession = false
+
     override fun onResume() {
         super.onResume()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
@@ -293,13 +305,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 ArCoreApk.InstallStatus.INSTALL_REQUESTED -> { installRequested = true; return }
                 ArCoreApk.InstallStatus.INSTALLED -> {}
             }
-            session = Session(this).also { s ->
-                s.configure(s.config.apply {
-                    depthMode = if (s.isDepthModeSupported(Config.DepthMode.AUTOMATIC))
-                        Config.DepthMode.AUTOMATIC else Config.DepthMode.DISABLED
-                    updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
-                })
-            }
+            session = newSession()
         }
         session?.resume()
         glView.onResume()
@@ -421,6 +427,14 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
     override fun onDrawFrame(gl: GL10?) {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        if (resetSession) {
+            resetSession = false
+            navigator.clear("cancelled: map reset")
+            navigator.resetObservation()
+            try { session?.pause(); session?.close() } catch (e: Exception) { /* already closed */ }
+            session = try { newSession().also { it.resume() } } catch (e: Exception) { null }
+            viewportChanged = true
+        }
         val s = session ?: return
         s.setCameraTextureName(cameraTexture)
         if (viewportChanged) {
@@ -459,6 +473,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         // actually asking to move (this also cancels any waypoints); waypoints; a browser "stand
         // still" command; the planner if Auto is on. A browser command older than 500 ms counts
         // as released, so losing the Wi-Fi link makes the robot stop walking.
+        navigator.observe(nowMs, tracking, p[0], p[2])
         val remoteFresh = nowMs - remoteMs < 500
         val remoteMoving = remoteFresh && (remoteVx != 0f || remoteWz != 0f)
         if (remoteMoving || walkTest) navigator.clear("cancelled by manual drive")

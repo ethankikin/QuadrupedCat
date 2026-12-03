@@ -39,6 +39,32 @@ class Navigator {
 
     val active: Boolean get() = synchronized(lock) { waypoints.isNotEmpty() }
 
+    // Pose sanity check: ARCore can lose its place (dark or featureless view, strong vibration)
+    // and then report positions that are metres out. Such a jump cancels the route.
+    private var obsMs = 0L
+    private var obsX = 0f
+    private var obsZ = 0f
+    private var obsTracking = false
+
+    /** Forget the last pose, e.g. after the map origin was reset. */
+    fun resetObservation() = synchronized(lock) { obsMs = 0L; obsTracking = false }
+
+    /** Call every frame, whether or not a route is active. */
+    fun observe(nowMs: Long, tracking: Boolean, x: Float, z: Float) = synchronized(lock) {
+        if (tracking && obsMs != 0L) {
+            val jump = hypot(x - obsX, z - obsZ)
+            val dt = ((nowMs - obsMs) / 1000f).coerceAtLeast(0.001f)
+            val impossible = if (obsTracking) jump > 0.25f && jump / dt > 1.5f   // > 1.5 m/s
+                             else jump > 0.5f                                    // moved while tracking was lost
+            if (impossible && waypoints.isNotEmpty()) {
+                waypoints.clear()
+                status = "cancelled: position jumped %.1f m (tracking unreliable) - use Reset map".format(jump)
+            }
+        }
+        if (tracking) { obsX = x; obsZ = z; obsMs = nowMs }
+        obsTracking = tracking
+    }
+
     /** Remaining waypoints, first = the one being walked to. */
     fun list(): List<FloatArray> = synchronized(lock) { waypoints.map { it.copyOf() } }
 
