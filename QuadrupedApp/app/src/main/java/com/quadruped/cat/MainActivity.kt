@@ -45,6 +45,13 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private lateinit var depthView: ImageView
     private lateinit var legsView: LegsView
 
+    private val navigator = Navigator()
+    // Pictures for the browser: the colour image is only converted while a browser is asking for it.
+    @Volatile private var camWantMs = 0L
+    @Volatile private var rgbJpeg: ByteArray? = null
+    @Volatile private var depthBitmap: Bitmap? = null
+    private var lastRgbMs = 0L
+
     private var session: Session? = null
     private var installRequested = false
     private var cameraTexture = 0
@@ -66,7 +73,13 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             setRenderer(this@MainActivity)
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
-        status = TextView(this).apply { setTextColor(0xFFFFFFFF.toInt()); setPadding(24, 24, 24, 24) }
+        // The display is one of the phone's biggest heat sources and nobody watches it while the
+        // robot is driven from the browser, so keep it at minimum brightness. Tap the text to toggle.
+        setScreenDim(true)
+        status = TextView(this).apply {
+            setTextColor(0xFFFFFFFF.toInt()); setPadding(24, 24, 24, 24)
+            setOnClickListener { setScreenDim(!screenDim) }
+        }
         arduino = ArduinoLink(this)
         tilt = TiltSensor(this)
         controller = Controller(arduino, tilt)
@@ -122,6 +135,15 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         })
     }
 
+    private var screenDim = false
+
+    private fun setScreenDim(on: Boolean) {
+        screenDim = on
+        window.attributes = window.attributes.apply {
+            screenBrightness = if (on) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+    }
+
     // --- Switches shared by the on-screen buttons and the browser remote (safe from any thread) ---
 
     private fun setServos(on: Boolean) {
@@ -172,6 +194,27 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             remoteMs = SystemClock.elapsedRealtime()
         }
 
+        override fun camera(mode: String): ByteArray? {
+            if (mode == "depth") {
+                val bmp = depthBitmap ?: return null
+                val out = java.io.ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                return out.toByteArray()
+            }
+            camWantMs = SystemClock.elapsedRealtime()
+            return rgbJpeg
+        }
+
+        override fun usbLog(after: Int): String = org.json.JSONArray().apply {
+            arduino.eventsAfter(after).forEach {
+                put(org.json.JSONObject().put("n", it.n).put("t", it.ms).put("e", it.text))
+            }
+        }.toString()
+
+        override fun goTo(x: Float, z: Float, add: Boolean) = navigator.goTo(x, z, add)
+
+        override fun clearWaypoints() = navigator.clear("cancelled")
+
         override fun act(name: String): String {
             when (name) {
                 "enable" -> setServos(true)
@@ -197,6 +240,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     /** Stops every source of walking; the robot keeps standing if the servos are enabled. */
     private fun stopMotion() {
         remoteVx = 0f; remoteWz = 0f; remoteMs = 0L
+        navigator.clear("stopped")
         setWalkTest(false)
         setAuto(false)
     }
@@ -309,6 +353,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             put("connects", arduino.connects)
             put("drops", arduino.drops)
             put("usbEvent", arduino.events)
+            put("usbDevices", arduino.devices())
             put("tx", arduino.lastSent)
             put("rx", arduino.lastRx)
             put("vx", f(cmd.vx))
@@ -317,9 +362,46 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             put("roll", f(Math.toDegrees(tilt.rollLeftUp.toDouble()).toFloat()))
             put("pose", arr(pose[0], pose[1], pose[2]))
             put("yaw", f(yawDeg))
+            put("nav", navigator.status)
+            put("wp", org.json.JSONArray().apply {
+                navigator.list().forEach { put(arr(it[0], it[1])) }
+            })
             put("clear", arr(planner.lastLeft, planner.lastCentre, planner.lastRight))
             put("angles", arr(*controller.lastAngles))
         }.toString()
+    }
+
+    /**
+     * Converts an ARCore camera image (YUV_420_888) to a small JPEG: every second pixel, so a
+     * 640x480 image becomes 320x240. Keeps the work (and heat) of the browser stream low.
+     */
+    private fun yuvToJpeg(img: android.media.Image): ByteArray {
+        val w = (img.width / 2) and 1.inv()          // even output size
+        val h = (img.height / 2) and 1.inv()
+        val nv21 = ByteArray(w * h * 3 / 2)
+        val yPlane = img.planes[0]
+        val uPlane = img.planes[1]
+        val vPlane = img.planes[2]
+        var pos = 0
+        // Take each plane's buffer once: ARCore hands out a fresh buffer on every .buffer call,
+        // so setting the position on one call and reading from another reads row 0 every time.
+        val y = yPlane.buffer
+        val u = uPlane.buffer
+        val v = vPlane.buffer
+        for (row in 0 until h) {
+            val base = row * 2 * yPlane.rowStride
+            for (col in 0 until w) nv21[pos++] = y.get(base + col * 2 * yPlane.pixelStride)
+        }
+        for (row in 0 until h / 2) {
+            for (col in 0 until w / 2) {
+                nv21[pos++] = v.get(row * 2 * vPlane.rowStride + col * 2 * vPlane.pixelStride)
+                nv21[pos++] = u.get(row * 2 * uPlane.rowStride + col * 2 * uPlane.pixelStride)
+            }
+        }
+        val out = java.io.ByteArrayOutputStream()
+        android.graphics.YuvImage(nv21, android.graphics.ImageFormat.NV21, w, h, null)
+            .compressToJpeg(android.graphics.Rect(0, 0, w, h), 55, out)
+        return out.toByteArray()
     }
 
     // --- GLSurfaceView.Renderer (runs on the GL thread) ---
@@ -368,29 +450,45 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         } catch (e: NotYetAvailableException) {
             info += " (no depth yet - move the phone)"
         }
-        // Who drives the legs: Walk test, then a fresh browser command, then the planner if Auto
-        // is on. A browser command older than 500 ms counts as released, so losing the Wi-Fi
-        // link makes the robot stop walking.
-        val remoteFresh = SystemClock.elapsedRealtime() - remoteMs < 500
+        val p = frame.camera.pose.translation
+        val zAxis = frame.camera.pose.zAxis       // the camera looks along -Z
+        val yawDeg = Math.toDegrees(Math.atan2(-zAxis[0].toDouble(), zAxis[2].toDouble())).toFloat()
+        val nowMs = SystemClock.elapsedRealtime()
+
+        // Who drives the legs, highest priority first: Walk test; a browser drive command that is
+        // actually asking to move (this also cancels any waypoints); waypoints; a browser "stand
+        // still" command; the planner if Auto is on. A browser command older than 500 ms counts
+        // as released, so losing the Wi-Fi link makes the robot stop walking.
+        val remoteFresh = nowMs - remoteMs < 500
+        val remoteMoving = remoteFresh && (remoteVx != 0f || remoteWz != 0f)
+        if (remoteMoving || walkTest) navigator.clear("cancelled by manual drive")
         cmd = when {
             walkTest -> Command(1.0f, 0f, 0f)
+            remoteMoving -> Command(remoteVx, 0f, remoteWz)
+            navigator.active -> navigator.update(
+                nowMs, tracking, controller.enabled, p[0], p[2], yawDeg,
+                planner.lastLeft, planner.lastCentre, planner.lastRight)
             remoteFresh -> Command(remoteVx, 0f, remoteWz)
             autoDrive -> cmd
             else -> Command.STOP
         }
         controller.setCommand(cmd)
 
-        val p = frame.camera.pose.translation
-        val zAxis = frame.camera.pose.zAxis       // the camera looks along -Z
-        val yawDeg = Math.toDegrees(Math.atan2(-zAxis[0].toDouble(), zAxis[2].toDouble())).toFloat()
-        val nowMs = SystemClock.elapsedRealtime()
+        // Colour picture for the browser, only while it is being requested (at most 5 per second).
+        if (nowMs - camWantMs < 1500 && nowMs - lastRgbMs > 200) {
+            lastRgbMs = nowMs
+            try {
+                frame.acquireCameraImage().use { rgbJpeg = yuvToJpeg(it) }
+            } catch (e: Exception) { /* no image this frame */ }
+        }
+        depthBitmap = depthBmp
         if (nowMs - lastStateMs > 150) {
             lastStateMs = nowMs
             stateJson = buildState(frame.camera.trackingState.name, cmd, p, yawDeg)
         }
-        val text = "$remoteInfo\n$info\nusb=${arduino.connected} (${arduino.note}) sent=${arduino.sentCount} retries=${arduino.retries} " +
+        val text = "$remoteInfo\n$info\nusb=${if (arduino.connected) "open" else if (arduino.devices() != "none") "PORT CLOSED, device still listed" else "NO DEVICE"} (${arduino.note}) sent=${arduino.sentCount} retries=${arduino.retries} " +
             "servos=${controller.enabled} walkTest=$walkTest level=${controller.balance}\n" +
-            "link: connects=${arduino.connects} drops=${arduino.drops} usb event: ${arduino.events}\n" +
+            "link: connects=${arduino.connects} drops=${arduino.drops} devices now: ${arduino.devices()}\nusb events:\n   ${arduino.events}\n" +
             "tx: ${arduino.lastSent}\nrx: ${arduino.lastRx}\n" +
             "cmd vx=%.2f wz=%.2f\ntilt pitch=%.1f roll=%.1f deg\npose x=%.2f y=%.2f z=%.2f".format(
                 cmd.vx, cmd.wz, Math.toDegrees(tilt.pitchUp.toDouble()),

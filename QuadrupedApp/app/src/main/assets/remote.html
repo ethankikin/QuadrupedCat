@@ -34,6 +34,18 @@
   #login input { font-size:22px; width:10em; text-align:center; padding:10px; border-radius:8px;
                  border:1px solid var(--line); background:var(--panel); color:var(--fg); }
   .hint { color:var(--dim); font-size:12px; }
+  table.evt { font-size:12px; }
+  table.evt th { position:sticky; top:0; background:#262d37; text-align:left; padding:4px 6px; color:var(--dim); font-weight:600; }
+  table.evt td { padding:3px 6px; border-top:1px solid var(--line); vertical-align:top; width:auto; color:var(--fg); }
+  table.evt td:first-child { width:3.2em; color:var(--dim); }
+  table.evt td:last-child { width:4.5em; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  table.evt tr.err td { color:#ff8a80; } table.evt tr.dev td { color:#ffd54f; } table.evt tr.good td { color:#81c784; }
+  #cam { width:100%; display:block; border-radius:8px; background:#0b0d10; min-height:120px;
+         image-rendering:auto; }
+  #cam.depth { image-rendering:pixelated; }
+  .seg button.on { background:#1f3f66; border-color:#4da3ff; }
+  label.chk { display:flex; align-items:center; gap:6px; color:var(--dim); font-size:12px; }
+  #map { cursor:crosshair; }
   .joywrap { display:flex; gap:12px; align-items:center; justify-content:center; }
 </style>
 </head>
@@ -76,12 +88,30 @@
   </section>
 
   <section>
-    <h2>Map (path of the phone)</h2>
-    <canvas id="map" width="480" height="360"></canvas>
-    <div class="btns" style="margin-top:8px">
-      <button id="bClear">Clear path</button>
-      <span class="hint" id="mapInfo"></span>
+    <h2>Camera</h2>
+    <img id="cam" alt="camera (off: press Camera or Depth map to start; it makes the phone work harder)">
+    <div class="btns seg" style="margin-top:8px">
+      <button id="cRgb">Camera</button>
+      <button id="cDepth">Depth map</button>
+      <button id="cOff" class="on">Off</button>
+      <label class="chk"><input type="checkbox" id="cFlip"> upside down</label>
     </div>
+    <div class="hint" id="camInfo" style="margin-top:6px">Depth: red = near, blue = far, grey = unsure, black = unknown.
+      The white box is the strip used to look for obstacles.</div>
+  </section>
+
+  <section>
+    <h2>Map &amp; waypoints</h2>
+    <canvas id="map" width="480" height="360"></canvas>
+    <div class="hint" style="margin-top:6px">Click the map to send the robot there (servos must be on).
+      Moving the stick, STOP, or Space cancels it.</div>
+    <div class="btns" style="margin-top:8px">
+      <button id="bCancelWp">Cancel waypoints</button>
+      <button id="bClear">Clear path</button>
+      <label class="chk"><input type="checkbox" id="wpQueue"> queue (add instead of replace)</label>
+    </div>
+    <div class="hint" id="navInfo" style="margin-top:6px"></div>
+    <div class="hint" id="mapInfo"></div>
   </section>
 
   <section>
@@ -105,12 +135,30 @@
   </section>
 
   <section>
+    <h2>USB events</h2>
+    <div class="hint" style="margin-bottom:6px">Connects, disconnects, serial errors and changes to the list of
+      connected USB devices. Time is minutes:seconds since the app started on the phone.</div>
+    <div style="max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:6px">
+      <table class="evt" id="evtTable">
+        <thead><tr><th>#</th><th>Event</th><th>Time</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="btns" style="margin-top:8px">
+      <button id="evtCopy">Copy log</button>
+      <button id="evtHide">Clear view</button>
+      <span class="hint" id="evtCount"></span>
+    </div>
+  </section>
+
+  <section>
     <h2>USB link to the Arduino</h2>
     <table>
       <tr><td>Status</td><td class="v" id="uNote">-</td></tr>
       <tr><td>Sent / retries</td><td class="v" id="uSent">-</td></tr>
       <tr><td>Connects / drops</td><td class="v" id="uConn">-</td></tr>
-      <tr><td>Last USB event</td><td class="v" id="uEvt">-</td></tr>
+      <tr><td>USB devices now</td><td class="v" id="uDev">-</td></tr>
+      <tr><td>Event log (newest first)</td><td class="v" id="uEvt" style="white-space:pre-wrap;font-size:12px">-</td></tr>
       <tr><td>Last sent</td><td class="v" id="uTx">-</td></tr>
       <tr><td>From Arduino</td><td class="v" id="uRx">-</td></tr>
     </table>
@@ -150,7 +198,69 @@ $("code").addEventListener("keydown", e => { if (e.key === "Enter") tryLogin(); 
 if (code) { $("code").value = code; tryLogin(); }
 
 // ---------- state polling ----------
-function start() { setInterval(poll, 200); setInterval(sendDrive, 100); draw(); }
+function start() { setInterval(poll, 200); setInterval(sendDrive, 100); setInterval(pollUsbLog, 1000); draw(); camLoop(); }
+
+// ---------- USB event table ----------
+const usbEvents = [];                   // {n, t, e}, oldest first
+let usbLastN = 0, usbShownFrom = 0;
+const mmss = ms => { const s = Math.floor(ms / 1000); return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"); };
+async function pollUsbLog() {
+  try {
+    const rows = await api("usblog", { after: usbLastN });
+    if (!rows.length) return;
+    for (const r of rows) usbEvents.push(r);
+    usbLastN = rows[rows.length - 1].n;
+    renderUsbLog();
+  } catch (e) {}
+}
+function renderUsbLog() {
+  const body = $("evtTable").tBodies[0];
+  const shown = usbEvents.filter(r => r.n > usbShownFrom).slice().reverse();      // newest first
+  body.innerHTML = "";
+  for (const r of shown) {
+    const tr = body.insertRow();
+    const t = r.e.toLowerCase();
+    tr.className = /fail|error|detach|reset|silent|lost/.test(t) ? "err" : /device list|attach|open|resumed/.test(t) ? (/changed/.test(t) ? "dev" : "good") : "";
+    tr.insertCell().textContent = r.n;
+    tr.insertCell().textContent = r.e;
+    tr.insertCell().textContent = mmss(r.t);
+  }
+  $("evtCount").textContent = `${shown.length} shown, ${usbEvents.length} received`;
+}
+$("evtHide").onclick = () => { usbShownFrom = usbLastN; renderUsbLog(); };
+$("evtCopy").onclick = () => {
+  const text = usbEvents.map(r => `${r.n}\t${r.e}\t${mmss(r.t)}`).join("\n");
+  (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).catch(() => {
+    const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } catch (e) {} ta.remove();
+  });
+};
+
+// ---------- camera ----------
+// The picture is fetched one at a time (the next only after the last arrived), so a slow Wi-Fi
+// link just lowers the frame rate instead of piling up requests.
+let camMode = "off";                    // opt-in: streaming costs the phone CPU and heat
+function camLoop() {
+  const im = $("cam");
+  if (camMode === "off" || document.hidden) { setTimeout(camLoop, 400); return; }
+  im.onload = () => setTimeout(camLoop, camMode === "rgb" ? 200 : 250);
+  im.onerror = () => setTimeout(camLoop, 600);
+  im.src = "/api/cam?" + new URLSearchParams({ k: code, mode: camMode, t: Date.now() });
+}
+function setCam(m) {
+  camMode = m;
+  $("cam").className = m === "depth" ? "depth" : "";
+  if (m === "off") $("cam").removeAttribute("src");
+  for (const [id, mm] of [["cRgb", "rgb"], ["cDepth", "depth"], ["cOff", "off"]])
+    $(id).className = m === mm ? "on" : "";
+}
+$("cRgb").onclick = () => setCam("rgb");
+$("cDepth").onclick = () => setCam("depth");
+$("cOff").onclick = () => setCam("off");
+$("cFlip").checked = localStorage.getItem("flip") === "1";
+const applyFlip = () => { $("cam").style.transform = $("cFlip").checked ? "rotate(180deg)" : ""; };
+$("cFlip").onchange = () => { localStorage.setItem("flip", $("cFlip").checked ? "1" : "0"); applyFlip(); };
+applyFlip();
 
 async function poll() {
   try {
@@ -174,12 +284,15 @@ function render() {
   const alive = Date.now() - lastOk < 1500;
   pill("pLink", alive ? "link ok" : "LINK LOST", alive ? "ok" : "bad");
   if (!st || !alive) return;
-  pill("pUsb", st.usb ? "usb ok" : "usb down", st.usb ? "ok" : "bad");
+  const listed = st.usbDevices && st.usbDevices !== "none";
+  pill("pUsb", st.usb ? "usb open" : listed ? "port closed (device listed)" : "no usb device",
+       st.usb ? "ok" : listed ? "warn" : "bad");
   pill("pTrack", st.tracking.toLowerCase(), st.tracking === "TRACKING" ? "ok" : "warn");
   set("tCmd", `vx ${st.vx.toFixed(2)}   wz ${st.wz.toFixed(2)}` + (st.remoteFresh ? "   (remote)" : ""));
   set("tTilt", `${st.pitch.toFixed(1)}° / ${st.roll.toFixed(1)}°`);
   set("tPose", st.pose.map(v => v.toFixed(2)).join(" / "));
   set("tYaw", `${st.yaw.toFixed(0)}°`);
+  set("navInfo", "Navigation: " + (st.nav || "idle") + (st.wp && st.wp.length ? `  (${st.wp.length} waypoint${st.wp.length > 1 ? "s" : ""})` : ""));
   set("tMode", [st.servos ? "servos ON" : "servos off", st.walkTest ? "walk test" : "", st.auto ? "auto" : "",
                 st.level ? "level" : "", st.zero ? "zero" : ""].filter(Boolean).join(", "));
   for (const [id, v] of [["cL", st.clear[0]], ["cC", st.clear[1]], ["cR", st.clear[2]]]) {
@@ -193,6 +306,7 @@ function render() {
   set("uSent", `${st.sent} / ${st.retries}`);
   set("uConn", `${st.connects} / ${st.drops}`);
   set("uEvt", st.usbEvent);
+  set("uDev", st.usbDevices || "-");
   set("uTx", st.tx || "-"); set("uRx", st.rx || "-");
   $("bEnable").textContent = st.servos ? "Disable servos" : "Enable servos";
   $("bEnable").className = st.servos ? "on" : "";
@@ -205,7 +319,7 @@ function render() {
 }
 
 // ---------- buttons ----------
-$("bStop").onclick = () => { drive.vx = 0; drive.wz = 0; act("stop"); };
+$("bStop").onclick = () => { drive.vx = 0; drive.wz = 0; act("stop"); };  // "stop" also cancels waypoints
 $("bEnable").onclick = () => act(st && st.servos ? "disable" : "enable");
 $("bWalk").onclick = () => act(st && st.walkTest ? "walktestOff" : "walktest");
 $("bAuto").onclick = () => act(st && st.auto ? "autoOff" : "auto");
@@ -214,6 +328,7 @@ $("bGait").onclick = () => act(st && st.crawl ? "trot" : "crawl");
 $("bZero").onclick = () => act(st && st.zero ? "zeroOff" : "zero");
 $("bCal").onclick = () => act("calibrate");
 $("bClear").onclick = () => { trail.length = 0; };
+$("bCancelWp").onclick = () => api("goto", { clear: 1 }).catch(() => {});
 
 // ---------- driving ----------
 // vx: forward +, wz: turn left +. The page re-sends the command 10x a second; the robot treats
@@ -274,6 +389,18 @@ addEventListener("blur", () => { keys.clear(); keyDrive(); });
 
 // ---------- map ----------
 const map = $("map"), mc = map.getContext("2d");
+let mapT = null;                       // last map transform, used to turn a click into a position
+map.addEventListener("click", async e => {
+  if (!mapT) return;
+  const r = map.getBoundingClientRect();
+  const px = (e.clientX - r.left) * map.width / r.width, py = (e.clientY - r.top) * map.height / r.height;
+  const x = mapT.mx + (px - mapT.w / 2) / mapT.scale;
+  const z = mapT.mz + (py - mapT.h / 2) / mapT.scale;
+  try {
+    const res = await api("goto", { x: x.toFixed(2), z: z.toFixed(2), add: $("wpQueue").checked ? 1 : 0 });
+    if (!res.ok) set("navInfo", "Navigation: " + res.msg);
+  } catch (err) { set("navInfo", "Navigation: couldn't reach the robot"); }
+});
 function draw() {
   requestAnimationFrame(draw);
   const w = map.width, h = map.height;
@@ -281,11 +408,14 @@ function draw() {
   mc.fillStyle = "#10131a"; mc.fillRect(0, 0, w, h);
   const cur = trail.length ? trail[trail.length - 1] : [0, 0];
   // fit the path, keeping at least a 2 m window, centred on the robot's start and current spot
-  let minX = Math.min(-1, ...trail.map(p => p[0])), maxX = Math.max(1, ...trail.map(p => p[0]));
-  let minZ = Math.min(-1, ...trail.map(p => p[1])), maxZ = Math.max(1, ...trail.map(p => p[1]));
+  const wps = (st && st.wp) || [];
+  const pts = trail.concat(wps);
+  let minX = Math.min(-1, ...pts.map(p => p[0])), maxX = Math.max(1, ...pts.map(p => p[0]));
+  let minZ = Math.min(-1, ...pts.map(p => p[1])), maxZ = Math.max(1, ...pts.map(p => p[1]));
   const span = Math.max(maxX - minX, maxZ - minZ) * 1.2;
   const scale = Math.min(w, h) / span;
   const mx = (minX + maxX) / 2, mz = (minZ + maxZ) / 2;
+  mapT = { mx, mz, scale, w, h };
   // forward (−z in ARCore) is up the page
   const X = x => w / 2 + (x - mx) * scale, Y = z => h / 2 + (z - mz) * scale;
   // grid, 0.5 m
@@ -297,6 +427,16 @@ function draw() {
   trail.forEach((p, i) => i ? mc.lineTo(X(p[0]), Y(p[1])) : mc.moveTo(X(p[0]), Y(p[1])));
   mc.stroke();
   mc.fillStyle = "#4caf50"; mc.beginPath(); mc.arc(X(0), Y(0), 5, 0, 7); mc.fill();
+  if (wps.length) {                            // waypoints: dashed route, numbered markers
+    mc.strokeStyle = "#ff6fae"; mc.fillStyle = "#ff6fae"; mc.lineWidth = 2;
+    mc.setLineDash([6, 5]); mc.beginPath(); mc.moveTo(X(cur[0]), Y(cur[1]));
+    wps.forEach(p => mc.lineTo(X(p[0]), Y(p[1]))); mc.stroke(); mc.setLineDash([]);
+    mc.font = "bold 12px system-ui"; mc.textAlign = "center";
+    wps.forEach((p, i) => {
+      mc.beginPath(); mc.arc(X(p[0]), Y(p[1]), 0.2 * scale, 0, 7); mc.globalAlpha = 0.25; mc.fill(); mc.globalAlpha = 1; mc.stroke();
+      mc.fillStyle = "#fff"; mc.fillText(String(i + 1), X(p[0]), Y(p[1]) + 4); mc.fillStyle = "#ff6fae";
+    });
+  }
   if (st) {                                    // robot marker with heading
     const a = st.yaw * Math.PI / 180, px = X(cur[0]), py = Y(cur[1]);
     mc.save(); mc.translate(px, py); mc.rotate(a);

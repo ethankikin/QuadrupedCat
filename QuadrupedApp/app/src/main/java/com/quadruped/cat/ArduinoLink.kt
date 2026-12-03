@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.hardware.usb.UsbManager
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
+import com.hoho.android.usbserial.util.SerialInputOutputManager
 import java.util.Locale
 
 /** Sends servo angles to the Arduino over USB serial (see QuadrupedFirmware.ino). */
@@ -29,11 +30,18 @@ class ArduinoLink(private val context: Context) {
     /** Plug / unplug events from the system, so a re-attached Mega is picked up straight away. */
     private val usbEventReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
+            val dev = if (android.os.Build.VERSION.SDK_INT >= 33)
+                i.getParcelableExtra(UsbManager.EXTRA_DEVICE, android.hardware.usb.UsbDevice::class.java)
+            else @Suppress("DEPRECATION") i.getParcelableExtra<android.hardware.usb.UsbDevice>(UsbManager.EXTRA_DEVICE)
+            val what = dev?.let { "%04X:%04X %s".format(it.vendorId, it.productId, it.deviceName) } ?: "?"
             if (i.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-                log("ATTACHED by system")
+                log("ACTION_USB_DEVICE_ATTACHED $what | devices=[${devices()}]")
                 connect()
             } else {
-                log("DETACHED by system (device vanished)")
+                val since = System.currentTimeMillis() - lastErrorMs
+                val after = if (lastError.isNotEmpty() && since < 5000) " ${since}ms after serial error [$lastError]"
+                            else " (no serial error in the last 5 s)"
+                log("ACTION_USB_DEVICE_DETACHED $what$after | devices=[${devices()}]")
                 drops++
                 close()
             }
@@ -99,6 +107,8 @@ class ArduinoLink(private val context: Context) {
             openMs = System.currentTimeMillis()
             lastDataMs = openMs; silent = false; lastOk = -1; lastAtt = -1
             rxTotal = 0
+            rxLine.setLength(0)
+            io = SerialInputOutputManager(port, ioListener).also { it.start() }
             dtrAsserted = false
             connects++
             note = "open"
@@ -115,14 +125,61 @@ class ArduinoLink(private val context: Context) {
     @Volatile var events = "none"; private set
     private val history = ArrayDeque<String>()
 
+    /** Everything UsbManager currently lists (vendor:product and system name), or "none". */
+    fun devices(): String =
+        usb.deviceList.values.joinToString { "%04X:%04X %s".format(it.vendorId, it.productId, it.deviceName) }
+            .ifEmpty { "none" }
+
+    @Volatile private var lastError = ""
+    @Volatile private var lastErrorMs = 0L
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /**
+     * Records a serial failure with the exact exception and the system's device list at that
+     * moment, then again 1 s later (a real unplug shows up in the list, a stalled chip doesn't).
+     */
+    private fun serialError(kind: String, e: Exception?, message: String?) {
+        val text = if (e != null) "${e.javaClass.simpleName}: ${e.message}" else message ?: "?"
+        lastError = "$kind $text"
+        lastErrorMs = System.currentTimeMillis()
+        log("$kind $text | devices=[${devices()}]")
+        handler.postDelayed({ log("1 s after $kind: devices=[${devices()}]") }, 1000)
+    }
+
     /** Keeps the last few link events (newest first) with the time and how long the port had been open. */
     @Synchronized
     private fun log(msg: String) {
         val t = java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(java.util.Date())
         val up = if (port != null) " (open ${(System.currentTimeMillis() - openMs) / 1000}s, rx=$rxTotal)" else ""
         history.addFirst("$t $msg$up${phoneState()}")
-        while (history.size > 5) history.removeLast()
+        while (history.size > 14) history.removeLast()
         events = history.joinToString("\n   ")
+        eventLog.add(UsbEvent(++eventCount, android.os.SystemClock.elapsedRealtime() - startMs, msg))
+        while (eventLog.size > 1000) eventLog.removeAt(0)
+    }
+
+    /** One row of the dashboard's USB table. [ms] is the time since the app started. */
+    class UsbEvent(val n: Int, val ms: Long, val text: String)
+    private val eventLog = ArrayList<UsbEvent>()
+    @Volatile var eventCount = 0; private set
+    private val startMs = android.os.SystemClock.elapsedRealtime()
+
+    /** Events numbered above [after], oldest first. */
+    @Synchronized
+    fun eventsAfter(after: Int): List<UsbEvent> = eventLog.filter { it.n > after }
+
+    // Notices when the set of USB devices Android lists changes (checked a few times a second).
+    private var lastDevices: String? = null
+    private var lastDevCheckMs = 0L
+    private fun watchDevices() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastDevCheckMs < 250) return
+        lastDevCheckMs = now
+        val cur = devices()
+        val prev = lastDevices
+        lastDevices = cur
+        if (prev == null) log("device list at start: [$cur]")
+        else if (prev != cur) log("device list changed: [$prev] -> [$cur]")
     }
     /** Phone battery level and temperature, to spot OTG power or heat problems. */
     private fun phoneState(): String {
@@ -147,17 +204,25 @@ class ArduinoLink(private val context: Context) {
         // and just loads the USB link). Pass force = true for one-off poses that must go out.
         val now = System.nanoTime()
         if (!force && now - lastWriteNs < 40_000_000L) return
+        // A pose that hasn't moved is only repeated as a keep-alive 4 times a second: every write
+        // is a chance for the USB link to stall, and a standing robot needs almost none.
+        val prev = lastAngles
+        val unchanged = prev != null && angles.indices.all { Math.abs(angles[it] - prev[it]) < 0.15f }
+        if (!force && unchanged && now - lastWriteNs < 250_000_000L) return
         lastWriteNs = now
+        lastAngles = angles.copyOf()
         write(angles.joinToString(",", "A,", "\n") { String.format(Locale.US, "%.1f", it) })
     }
 
     private var lastWriteNs = 0L
+    private var lastAngles: FloatArray? = null
 
     @Synchronized
     private fun write(line: String) {
         val p = port ?: return
         val bytes = line.toByteArray(Charsets.US_ASCII)
         var error: String? = null
+        var lastEx: Exception? = null
         // A single failed transfer is retried: closing and reopening the port resets the Mega
         // (DTR), which drops the servo signals, so only give up after repeated failures.
         for (attempt in 0 until 3) {
@@ -169,11 +234,12 @@ class ArduinoLink(private val context: Context) {
                 return
             } catch (e: Exception) {
                 error = e.message
+                lastEx = e
                 try { Thread.sleep(20) } catch (_: InterruptedException) {}
             }
         }
         note = "write failed 3x: $error"
-        log("WRITE failed 3x: $error")
+        serialError("WRITE failed 3x", lastEx, error)
         drops++
         close()  // unplugged or failed; reconnect via connect()
     }
@@ -190,22 +256,30 @@ class ArduinoLink(private val context: Context) {
      * Reads and discards whatever the Arduino has sent. Must be called regularly: if the phone
      * never reads, the Arduino's USB-serial chip can stall and writes then time out.
      */
-    @Synchronized
     fun drain() {
+        watchDevices()
         val p = port ?: return
-        try {
-            val n = p.read(rxBuf, 5)
+        // Fallback: if the board says nothing for a few seconds, assert DTR once (some
+        // boards only talk with it set). On a Mega this resets the board.
+        if (!dtrAsserted && rxTotal == 0L && System.currentTimeMillis() - openMs > 4000) {
+            dtrAsserted = true
+            try { p.dtr = true; note = "no data from board - asserted DTR" } catch (_: Exception) {}
+        }
+        watchBoard(false)
+    }
+
+    /**
+     * Incoming bytes arrive on the library's reader thread (SerialInputOutputManager), which
+     * blocks waiting for data. This replaces polling the port with a 5 ms read timeout from the
+     * control loop, which on this phone seems to leave the Mega's USB chip refusing writes.
+     */
+    private val ioListener = object : SerialInputOutputManager.Listener {
+        override fun onNewData(data: ByteArray) {
+            val n = data.size
             rxTotal += n
-            // Fallback: if the board says nothing for a few seconds, assert DTR once (some
-            // boards only talk with it set). On a Mega this resets the board.
-            if (!dtrAsserted && rxTotal == 0L && System.currentTimeMillis() - openMs > 4000) {
-                p.dtr = true
-                dtrAsserted = true
-                note = "no data from board - asserted DTR"
-            }
-            watchBoard(n > 0)
+            watchBoard(true)
             for (i in 0 until n) {
-                val c = rxBuf[i].toInt().toChar()
+                val c = data[i].toInt().toChar()
                 if (c == '\n') {
                     if (rxLine.isNotEmpty()) {
                         lastRx = rxLine.toString()
@@ -216,12 +290,20 @@ class ArduinoLink(private val context: Context) {
                     rxLine.append(c)
                 }
             }
-        } catch (e: Exception) {
-            note = "read failed: ${e.message}"
-            log("READ failed: ${e.message}")
-            close()
+        }
+
+        override fun onRunError(e: Exception) {
+            synchronized(this@ArduinoLink) {
+                if (io == null) return                       // we closed the port ourselves
+                note = "read failed: ${e.message}"
+                serialError("READ failed", e, null)
+                drops++
+                close()
+            }
         }
     }
+
+    private var io: SerialInputOutputManager? = null
 
     // --- Board watchdog: notices the Arduino going silent or restarting while the USB port stays open ---
     private var lastDataMs = 0L
@@ -256,6 +338,9 @@ class ArduinoLink(private val context: Context) {
 
     @Synchronized
     private fun close() {
+        val m = io
+        io = null
+        runCatching { m?.stop() }
         runCatching { port?.close() }
         port = null
         closedMs = System.currentTimeMillis()
