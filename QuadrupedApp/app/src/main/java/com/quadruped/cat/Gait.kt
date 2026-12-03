@@ -78,7 +78,8 @@ class Gait {
         for (l in 0 until 4) {
             val side = if (l % 2 == 0) 1f else -1f              // left legs +, right legs -
             val legVx = (cmd.vx - side * cmd.wz).coerceIn(-1f, 1f)
-            val target = if (moving) legVx * RobotConfig.STRIDE_MAX else 0f
+            val scale = if (l >= 2) RobotConfig.REAR_STRIDE_SCALE else 1f
+            val target = if (moving) legVx * RobotConfig.STRIDE_MAX * scale else 0f
             stride[l] += (target - stride[l]) * smooth
         }
         // Turning on the spot uses trot timing (diagonal pairs step together) unless crawl is
@@ -122,7 +123,8 @@ class Gait {
             // ground and are airborne briefly and low, while the rears take the long swing.
             val front = l < 2
             val legDuty = duty + (if (front) GALLOP_FRONT_DUTY_EXTRA else -GALLOP_FRONT_DUTY_EXTRA) * gal
-            val legLift = lift * (1f + (if (front) GALLOP_FRONT_LIFT - 1f else 0f) * gal)
+            val legLift = lift * (1f + (if (front) GALLOP_FRONT_LIFT - 1f else 0f) * gal) *
+                (if (front) 1f else RobotConfig.REAR_LIFT_SCALE)
             val bias = footBias(l, gal)
             if (p < legDuty) {                                   // stance: foot slides back
                 Pair(s / 2f - s * (p / legDuty) + sway + bias, RobotConfig.STAND_Z + legZOffset[l])

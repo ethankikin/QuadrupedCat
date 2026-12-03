@@ -63,6 +63,22 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private var viewH = 0
 
     private val planner = DepthPlanner()
+    // The last depth picture that had enough confident pixels, shown (and used) briefly when a
+    // frame comes back mostly empty or noisy, e.g. while the robot shakes.
+    private companion object {
+        const val MIN_GOOD_DEPTH = 0.2f     // share of confident pixels for a usable depth frame
+        const val DEPTH_HOLD_MS = 1500L     // how long the last good frame stands in for bad ones
+        const val MAX_POSE_SPEED = 0.8f     // m/s; faster than the robot can move = ARCore diverged
+    }
+    private var poseMs = 0L
+    private var poseX = 0f
+    private var poseY = 0f
+    private var poseZ = 0f
+    private var lastResetMs = 0L
+    private var depthBadUntil = 0L
+    @Volatile private var resetCount = 0
+    private var lastGoodBmp: Bitmap? = null
+    private var lastGoodMs = 0L
     private lateinit var arduino: ArduinoLink
     private lateinit var tilt: TiltSensor
     private lateinit var controller: Controller
@@ -347,6 +363,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             put("walkTest", walkTest)
             put("crawl", controller.crawl)
             put("gallop", controller.gallop)
+            put("autoResets", resetCount)
             put("auto", autoDrive)
             put("level", controller.balance)
             put("zero", controller.holdZero)
@@ -445,6 +462,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         if (resetSession) {
             resetSession = false
+            poseMs = 0L                                  // the new session's pose starts again from zero
             try { session?.pause(); session?.close() } catch (e: Exception) { /* already closed */ }
             session = try { newSession().also { it.resume() } } catch (e: Exception) { null }
             viewportChanged = true
@@ -456,7 +474,29 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             viewportChanged = false
         }
         val frame = s.update()
-        val tracking = frame.camera.trackingState == TrackingState.TRACKING
+        var tracking = frame.camera.trackingState == TrackingState.TRACKING
+
+        // ARCore can run away on the robot (vibration, a bare floor): the pose then flies several
+        // metres while the robot stands still and the depth turns to noise. The robot cannot move
+        // faster than ~0.4 m/s, so a faster pose means tracking has diverged: restart ARCore and
+        // ignore depth until it settles.
+        val nowT = SystemClock.elapsedRealtime()
+        val tr = frame.camera.pose.translation
+        if (tracking) {
+            val dtP = (nowT - poseMs) / 1000f
+            if (poseMs > 0 && dtP in 0.01f..1f) {
+                val dist = Math.sqrt(((tr[0] - poseX) * (tr[0] - poseX) + (tr[1] - poseY) * (tr[1] - poseY) +
+                    (tr[2] - poseZ) * (tr[2] - poseZ)).toDouble()).toFloat()
+                if (dist / dtP > MAX_POSE_SPEED && nowT - lastResetMs > 4000) {
+                    lastResetMs = nowT
+                    depthBadUntil = nowT + 3000
+                    resetSession = true
+                    resetCount++
+                    tracking = false
+                }
+            }
+        }
+        poseMs = nowT; poseX = tr[0]; poseY = tr[1]; poseZ = tr[2]
 
         var cmd = Command.STOP
         var info = "tracking=${frame.camera.trackingState}"
@@ -468,12 +508,27 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 val buf = plane.buffer.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
                 val intr = frame.camera.imageIntrinsics
                 val focalYPerHeight = intr.focalLength[1] / intr.imageDimensions[1]
-                stepDetector.update(buf, img.width, img.height, stride, focalYPerHeight)
-                if (tracking) {
-                    cmd = planner.plan(buf, img.width, img.height, stride, focalYPerHeight)
+                val frameBmp = DepthVisualizer.render(buf, img.width, img.height, stride)
+                val nowD = SystemClock.elapsedRealtime()
+                val good = DepthVisualizer.lastConfidentFraction >= MIN_GOOD_DEPTH && nowD > depthBadUntil
+                if (good) {
+                    // Only a frame with enough confident pixels drives the step detector and planner.
+                    stepDetector.update(buf, img.width, img.height, stride, focalYPerHeight)
+                    if (tracking) {
+                        cmd = planner.plan(buf, img.width, img.height, stride, focalYPerHeight)
+                    }
+                    stepDetector.annotate(frameBmp)
+                    lastGoodBmp = frameBmp; lastGoodMs = nowD
+                    depthBmp = frameBmp
+                } else if (nowD - lastGoodMs < DEPTH_HOLD_MS && lastGoodBmp != null) {
+                    // Shaking or no parallax: keep showing the last good picture instead of black
+                    // or colour noise, and keep the last step reading. The planner has no fresh
+                    // data, so the command stays STOP (cmd is only set from a good frame).
+                    depthBmp = lastGoodBmp
+                } else {
+                    stepDetector.clear()
+                    depthBmp = frameBmp
                 }
-                depthBmp = DepthVisualizer.render(buf, img.width, img.height, stride)
-                stepDetector.annotate(depthBmp!!)
             }
             info += "\nclearance L=%.2f C=%.2f R=%.2f m".format(
                 planner.lastLeft, planner.lastCentre, planner.lastRight)

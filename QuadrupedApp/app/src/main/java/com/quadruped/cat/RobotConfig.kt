@@ -58,6 +58,11 @@ object RobotConfig {
     // Centre of mass (measured): ~30 mm behind the front hip axes, i.e. ~60 mm ahead of the body
     // centre, so the fronts carry ~80% of the weight. Rear feet are placed forward to share it.
     const val REAR_FOOT_FORWARD = 25f
+    // The rear legs were seen moving only ~60% as much as the fronts (lightly loaded, so they lag
+    // and slip). Every stance foot must slide back at body speed or it drags, so the rears are
+    // commanded more to make up the difference.
+    const val REAR_STRIDE_SCALE = 1.4f
+    const val REAR_LIFT_SCALE = 1.2f
     const val GALLOP_EXTRA_REAR_FORWARD = 15f
 
     // --- Gait (trot) ---
