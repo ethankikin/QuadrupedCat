@@ -45,7 +45,10 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private lateinit var depthView: ImageView
     private lateinit var legsView: LegsView
 
-    private val navigator = Navigator()
+    private val stepDetector = StepDetector()
+    private var prevVx = 0f        // last forward command, to estimate how far the robot has walked
+    /** When on (default) the robot refuses to walk forward when a step is detected just ahead. */
+    @Volatile private var stepStop = true
     // Pictures for the browser: the colour image is only converted while a browser is asking for it.
     @Volatile private var camWantMs = 0L
     @Volatile private var rgbJpeg: ByteArray? = null
@@ -73,12 +76,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             setRenderer(this@MainActivity)
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
-        // The display is one of the phone's biggest heat sources and nobody watches it while the
-        // robot is driven from the browser, so keep it at minimum brightness. Tap the text to toggle.
-        setScreenDim(true)
         status = TextView(this).apply {
             setTextColor(0xFFFFFFFF.toInt()); setPadding(24, 24, 24, 24)
-            setOnClickListener { setScreenDim(!screenDim) }
         }
         arduino = ArduinoLink(this)
         tilt = TiltSensor(this)
@@ -101,7 +100,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         }
         gaitBtn = Button(this).apply {
             text = "Gait: trot"
-            setOnClickListener { setCrawl(!controller.crawl) }
+            setOnClickListener { setGait(nextGait()) }
         }
         zeroBtn = Button(this).apply {
             text = "All to 0"
@@ -135,15 +134,6 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         })
     }
 
-    private var screenDim = false
-
-    private fun setScreenDim(on: Boolean) {
-        screenDim = on
-        window.attributes = window.attributes.apply {
-            screenBrightness = if (on) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-        }
-    }
-
     // --- Switches shared by the on-screen buttons and the browser remote (safe from any thread) ---
 
     private fun setServos(on: Boolean) {
@@ -166,9 +156,18 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         runOnUiThread { levelBtn.text = if (on) "Level: ON" else "Level: off" }
     }
 
-    private fun setCrawl(on: Boolean) {
-        controller.crawl = on
-        runOnUiThread { gaitBtn.text = if (on) "Gait: crawl" else "Gait: trot" }
+    private fun setCrawl(on: Boolean) = setGait(if (on) "crawl" else "trot")
+
+    private fun setGait(name: String) {
+        controller.crawl = name == "crawl"
+        controller.gallop = name == "gallop"
+        runOnUiThread { gaitBtn.text = "Gait: $name" }
+    }
+
+    private fun nextGait() = when {
+        controller.crawl -> "gallop"
+        controller.gallop -> "trot"
+        else -> "crawl"
     }
 
     private fun setZero(on: Boolean) {
@@ -211,10 +210,6 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             }
         }.toString()
 
-        override fun goTo(x: Float, z: Float, add: Boolean) = navigator.goTo(x, z, add)
-
-        override fun clearWaypoints() = navigator.clear("cancelled")
-
         override fun act(name: String): String {
             when (name) {
                 "enable" -> setServos(true)
@@ -229,8 +224,12 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 "level" -> setLevel(true)
                 "levelOff" -> setLevel(false)
                 "resetmap" -> resetSession = true
+                "stepstop" -> stepStop = true
+                "stepstopOff" -> stepStop = false
+                "calfloor" -> stepDetector.requestCalibration()
                 "crawl" -> setCrawl(true)
                 "trot" -> setCrawl(false)
+                "gallop" -> setGait("gallop")
                 "calibrate" -> tilt.calibrate()
                 else -> return "unknown action"
             }
@@ -241,7 +240,6 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     /** Stops every source of walking; the robot keeps standing if the servos are enabled. */
     private fun stopMotion() {
         remoteVx = 0f; remoteWz = 0f; remoteMs = 0L
-        navigator.clear("stopped")
         setWalkTest(false)
         setAuto(false)
     }
@@ -348,6 +346,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             put("servos", controller.enabled)
             put("walkTest", walkTest)
             put("crawl", controller.crawl)
+            put("gallop", controller.gallop)
             put("auto", autoDrive)
             put("level", controller.balance)
             put("zero", controller.holdZero)
@@ -368,9 +367,26 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             put("roll", f(Math.toDegrees(tilt.rollLeftUp.toDouble()).toFloat()))
             put("pose", arr(pose[0], pose[1], pose[2]))
             put("yaw", f(yawDeg))
-            put("nav", navigator.status)
-            put("wp", org.json.JSONArray().apply {
-                navigator.list().forEach { put(arr(it[0], it[1])) }
+            put("depthTrusted", f(DepthVisualizer.lastConfidentFraction * 100f))
+            put("depthAny", f(DepthVisualizer.lastValidFraction * 100f))
+            put("step", org.json.JSONObject().apply {
+                put("ahead", stepDetector.ahead)
+                put("blocking", stepDetector.blocking)
+                put("climbable", stepDetector.climbable)
+                put("climbing", stepDetector.climbing)
+                put("remembered", stepDetector.rememberedDistMm != null)
+                put("rememberedMm", f(stepDetector.rememberedDistMm ?: 0f))
+                put("tall", stepDetector.tall)
+                put("climbMax", RobotConfig.CLIMB_MAX_MM.toDouble())
+                put("lift", f(minOf(RobotConfig.MAX_LIFT_MM, maxOf(RobotConfig.STEP_HEIGHT,
+                    if (stepDetector.climbing) stepDetector.climbHeightMm + RobotConfig.CLIMB_MARGIN_MM else 0f))))
+                put("stop", stepStop)
+                put("heightMm", f(stepDetector.heightMm))
+                put("distMm", f(stepDetector.distMm))
+                put("floorMed", f(stepDetector.floorMedMm))
+                put("noise", f(stepDetector.noiseMm))
+                put("bias", f(stepDetector.floorBiasMm))
+                put("min", StepDetector.STEP_MIN_MM.toDouble())
             })
             put("clear", arr(planner.lastLeft, planner.lastCentre, planner.lastRight))
             put("angles", arr(*controller.lastAngles))
@@ -429,8 +445,6 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         if (resetSession) {
             resetSession = false
-            navigator.clear("cancelled: map reset")
-            navigator.resetObservation()
             try { session?.pause(); session?.close() } catch (e: Exception) { /* already closed */ }
             session = try { newSession().also { it.resume() } } catch (e: Exception) { null }
             viewportChanged = true
@@ -452,42 +466,47 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 val plane = img.planes[0]
                 val stride = plane.rowStride / 2
                 val buf = plane.buffer.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                val intr = frame.camera.imageIntrinsics
+                val focalYPerHeight = intr.focalLength[1] / intr.imageDimensions[1]
+                stepDetector.update(buf, img.width, img.height, stride, focalYPerHeight)
                 if (tracking) {
-                    val intr = frame.camera.imageIntrinsics
-                    val focalYPerHeight = intr.focalLength[1] / intr.imageDimensions[1]
                     cmd = planner.plan(buf, img.width, img.height, stride, focalYPerHeight)
                 }
                 depthBmp = DepthVisualizer.render(buf, img.width, img.height, stride)
+                stepDetector.annotate(depthBmp!!)
             }
             info += "\nclearance L=%.2f C=%.2f R=%.2f m".format(
                 planner.lastLeft, planner.lastCentre, planner.lastRight)
         } catch (e: NotYetAvailableException) {
             info += " (no depth yet - move the phone)"
+            stepDetector.clear()
         }
         val p = frame.camera.pose.translation
         val zAxis = frame.camera.pose.zAxis       // the camera looks along -Z
         val yawDeg = Math.toDegrees(Math.atan2(-zAxis[0].toDouble(), zAxis[2].toDouble())).toFloat()
         val nowMs = SystemClock.elapsedRealtime()
 
-        // Who drives the legs, highest priority first: Walk test; a browser drive command that is
-        // actually asking to move (this also cancels any waypoints); waypoints; a browser "stand
-        // still" command; the planner if Auto is on. A browser command older than 500 ms counts
-        // as released, so losing the Wi-Fi link makes the robot stop walking.
-        navigator.observe(nowMs, tracking, p[0], p[2])
+        val stepBlock = stepStop && stepDetector.blocking
+        // A step the legs can reach: lift the feet higher and keep walking. The step drops out of
+        // the camera's view before the feet reach it, so it is remembered and counted down.
+        val gaitHz = if (controller.crawl) 1.6f else RobotConfig.GAIT_HZ
+        stepDetector.track(nowMs, tracking, p[0], p[2], yawDeg, prevVx * RobotConfig.STRIDE_MAX * gaitHz)
+        controller.climbHeight = if (stepDetector.climbing) stepDetector.climbHeightMm else 0f
+
+        // Who drives the legs: Walk test, then a fresh browser command, then the planner if Auto
+        // is on. A browser command older than 500 ms counts as released, so losing the Wi-Fi
+        // link makes the robot stop walking.
         val remoteFresh = nowMs - remoteMs < 500
-        val remoteMoving = remoteFresh && (remoteVx != 0f || remoteWz != 0f)
-        if (remoteMoving || walkTest) navigator.clear("cancelled by manual drive")
         cmd = when {
             walkTest -> Command(1.0f, 0f, 0f)
-            remoteMoving -> Command(remoteVx, 0f, remoteWz)
-            navigator.active -> navigator.update(
-                nowMs, tracking, controller.enabled, p[0], p[2], yawDeg,
-                planner.lastLeft, planner.lastCentre, planner.lastRight)
             remoteFresh -> Command(remoteVx, 0f, remoteWz)
-            autoDrive -> cmd
+            autoDrive -> if (stepBlock) Command(0f, 0f, if (planner.lastLeft >= planner.lastRight) 0.7f else -0.7f) else cmd
             else -> Command.STOP
         }
+        // Never walk forward into a step; turning on the spot is still allowed.
+        if (stepBlock && cmd.vx > 0f) cmd = Command(0f, 0f, cmd.wz)
         controller.setCommand(cmd)
+        prevVx = cmd.vx
 
         // Colour picture for the browser, only while it is being requested (at most 5 per second).
         if (nowMs - camWantMs < 1500 && nowMs - lastRgbMs > 200) {

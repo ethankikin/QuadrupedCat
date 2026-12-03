@@ -25,6 +25,8 @@ class DepthPlanner(
         const val FLOOR_TOLERANCE = 0.75f
         /** Distance (mm) assigned to floor pixels: effectively "nothing in the way". */
         const val FREE_MM = 4000
+        /** How long the last real clearance reading is kept when the depth drops out. */
+        const val HOLD_MS = 1500L
 
         /** DEPTH16 confidence from the top 3 bits: 0 = 100%, 1 = 0%, 2..7 = (n-1)/7. */
         fun confidence(raw3: Int): Float = when (raw3) {
@@ -59,18 +61,30 @@ class DepthPlanner(
         val left = sectorClearance(depth, 0, third, y0, y1, rowStrideShorts)
         val centre = sectorClearance(depth, third, 2 * third, y0, y1, rowStrideShorts)
         val right = sectorClearance(depth, 2 * third, width, y0, y1, rowStrideShorts)
-        lastLeft = left; lastCentre = centre; lastRight = right
+        // Depth from a phone camera drops out often (little parallax while standing still). Rather
+        // than read "no data" as blocked, keep the last real reading of each sector for a moment.
+        val now = android.os.SystemClock.elapsedRealtime()
+        val raw = floatArrayOf(left, centre, right)
+        for (i in 0 until 3) {
+            if (raw[i] > 0f) { heldValue[i] = raw[i]; heldMs[i] = now }
+            else if (now - heldMs[i] < HOLD_MS) raw[i] = heldValue[i]
+        }
+        val l = raw[0]; val c = raw[1]; val r = raw[2]
+        lastLeft = l; lastCentre = c; lastRight = r
 
-        // Unknown depth (no valid pixels) is treated as blocked.
-        if (centre < stopDistM) {
+        // Depth that has been unknown for longer than the hold time is treated as blocked.
+        if (c < stopDistM) {
             // Blocked: turn in place toward the side with more room.
-            val dir = if (left >= right) 1f else -1f
+            val dir = if (l >= r) 1f else -1f
             return Command(0f, 0f, 0.7f * dir)
         }
-        val speed = ((centre - stopDistM) / (slowDistM - stopDistM)).coerceIn(0.3f, 1f)
-        val steer = ((left - right) / maxOf(left, right, 0.1f)).coerceIn(-1f, 1f)
+        val speed = ((c - stopDistM) / (slowDistM - stopDistM)).coerceIn(0.3f, 1f)
+        val steer = ((l - r) / maxOf(l, r, 0.1f)).coerceIn(-1f, 1f)
         return Command(speed, 0f, 0.5f * steer)
     }
+
+    private val heldValue = FloatArray(3)
+    private val heldMs = LongArray(3)
 
     /**
      * For every image row, the z-depth at which the flat floor would be seen. A ray t = (row -

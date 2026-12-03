@@ -19,10 +19,20 @@ class Controller(private val arduino: ArduinoLink, private val tilt: TiltSensor)
     /** When true, sends all 8 joints at angle 0 and ignores the gait, whether or not [enabled]. */
     @Volatile var holdZero = false
 
+    /** Height (mm) of a reachable step ahead, or 0: the feet are lifted higher to step onto it. */
+    var climbHeight: Float
+        get() = gait.climbHeightMm
+        set(v) { gait.climbHeightMm = v }
+
     /** Gait style: false = trot (diagonal pairs), true = crawl (one leg at a time). */
     var crawl: Boolean
         get() = gait.crawl
         set(v) { gait.crawl = v }
+
+    /** Gallop (bound) timing at 3 Hz; only applies when crawl is off. */
+    var gallop: Boolean
+        get() = gait.gallop
+        set(v) { gait.gallop = v }
 
     /** Tilt leveling. Off by default: it relies on the phone mounting assumed in TiltSensor. */
     @Volatile var balance = false
@@ -113,11 +123,11 @@ class Controller(private val arduino: ArduinoLink, private val tilt: TiltSensor)
                 } else {
                     gait.step(dt, if (stale) Command.STOP else command, legOffset)
                 }
-                lastAngles = angles
-                arduino.sendAngles(angles)
+                lastAngles = trimmed(angles)
+                arduino.sendAngles(lastAngles)
                 wasEnabled = true
             } else if (wasEnabled) {
-                lastAngles = gait.standAngles()
+                lastAngles = trimmed(gait.standAngles())
                 arduino.sendAngles(lastAngles, force = true)   // leave the servos in a standing pose
                 wasEnabled = false
                 integralPitch = 0f
@@ -127,6 +137,12 @@ class Controller(private val arduino: ArduinoLink, private val tilt: TiltSensor)
             val sleep = periodMs - (SystemClock.elapsedRealtime() - now)
             if (sleep > 0) Thread.sleep(sleep)
         }
-        if (wasEnabled) arduino.sendAngles(gait.standAngles(), force = true)
+        if (wasEnabled) arduino.sendAngles(trimmed(gait.standAngles()), force = true)
+    }
+
+    /** Adds the per-servo mounting trim (RobotConfig.JOINT_TRIM_DEG), keeping joints inside their limits. */
+    private fun trimmed(a: FloatArray) = FloatArray(8) {
+        val max = if (it % 2 == 0) RobotConfig.HIP_MAX_DEG else RobotConfig.KNEE_MAX_DEG
+        (a[it] + RobotConfig.JOINT_TRIM_DEG[it]).coerceIn(0f, max)
     }
 }

@@ -43,7 +43,7 @@ const float SERVO_RANGE_DEG = 270.0f;
 const float START_DEG[NUM_SERVOS] = {  270,     0,       0,     270,     135,      0,     135,    270 };
 const float END_DEG[NUM_SERVOS]   = {  135,   270,     135,       0,       0,    270,     270,      0 };
 
-const float MAX_DEG_PER_S = 360.0f;   // slew limit
+const float MAX_DEG_PER_S = 900.0f;   // slew limit
 const float SMOOTH_S = 0.06f;         // time constant of the easing toward each new target
 const unsigned long UPDATE_MS = 10;
 const unsigned long STAT_MS = 1000;

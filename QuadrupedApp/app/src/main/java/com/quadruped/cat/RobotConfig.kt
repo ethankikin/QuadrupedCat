@@ -43,10 +43,27 @@ object RobotConfig {
     const val HIP_MAX_DEG = 135f
     const val KNEE_MAX_DEG = 270f
 
+    // --- Servo trim (logical degrees added to each joint, order hipFL, kneeFL, hipFR, kneeFR, hipRL, kneeRL, hipRR, kneeRR) ---
+    // Horns are never mounted exactly. Measured as a tip error in mm, converted by arc length
+    // (hip: 90 mm upper leg, knee: 80 mm lower leg). Hip + = foot lower; knee + = leg longer = foot lower.
+    private fun hipTrim(mmDown: Float) = Math.toDegrees((mmDown / L1).toDouble()).toFloat()
+    private fun kneeTrim(mmDown: Float) = Math.toDegrees((mmDown / L2).toDouble()).toFloat()
+    val JOINT_TRIM_DEG = floatArrayOf(
+        0f, kneeTrim(5f),       // FL: knee tip down 5 mm
+        0f, kneeTrim(5f),       // FR: knee tip down 5 mm
+        hipTrim(5f), kneeTrim(-5f),   // RL: hip tip down 5 mm, knee tip up 5 mm
+        0f, kneeTrim(-5f)       // RR: knee tip up 5 mm
+    )
+
     // --- Gait (trot) ---
-    const val GAIT_HZ = 1.5f
-    const val STRIDE_MAX = 80f    // foot travel front-to-back at full command (was 50; stepping rate unchanged)
-    const val STEP_HEIGHT = 25f   // foot lift during swing
+    const val GAIT_HZ = 3.0f
+    const val STRIDE_MAX = 110f   // foot travel front-to-back at full command (was 50, then 80)
+    const val STEP_HEIGHT = 60f // foot lift during swing
+    // Climbing: when the depth camera sees a step the legs can reach, the swing lift is raised to
+    // the step's height plus a margin instead of stopping. Higher than CLIMB_MAX_MM it stops.
+    const val CLIMB_MAX_MM = 65f      // tallest step it will try to step onto
+    const val CLIMB_MARGIN_MM = 15f   // extra foot clearance above the step edge
+    const val MAX_LIFT_MM = 80f       // never lift a foot higher than this (leg geometry / body clearance)
 
     // --- Balance (leveling by adjusting leg lengths) ---
     const val BALANCE_KP = 0.3f           // mm of leg length per mm of lever arm per rad of tilt

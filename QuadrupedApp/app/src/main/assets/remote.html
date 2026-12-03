@@ -64,6 +64,7 @@
   <span class="pill" id="pLink">link ?</span>
   <span class="pill" id="pUsb">usb ?</span>
   <span class="pill" id="pTrack">tracking ?</span>
+  <span class="pill bad" id="pStep" style="display:none"></span>
 </header>
 
 <main>
@@ -84,6 +85,8 @@
       <button id="bGait">Gait: trot</button>
       <button id="bZero">All to 0</button>
       <button id="bCal">Calibrate level</button>
+      <button id="bStepStop">Step stop</button>
+      <button id="bCalFloor">Calibrate floor</button>
     </div>
   </section>
 
@@ -96,24 +99,19 @@
       <button id="cOff" class="on">Off</button>
       <label class="chk"><input type="checkbox" id="cFlip"> upside down</label>
     </div>
-    <div class="hint" id="camInfo" style="margin-top:6px">Depth: red = near, blue = far, grey = unsure, black = unknown.
+    <div class="hint" id="camInfo" style="margin-top:6px">Depth: red = near, blue = far; dark, dull colours = ARCore is unsure; black = no depth.
       The white box is the strip used to look for obstacles.</div>
   </section>
 
   <section>
-    <h2>Map &amp; waypoints</h2>
+    <h2>Map (path of the phone)</h2>
     <canvas id="map" width="480" height="360"></canvas>
-    <div class="hint" style="margin-top:6px">Click the map to send the robot there (servos must be on).
-      Moving the stick, STOP, or Space cancels it.</div>
     <div class="btns" style="margin-top:8px">
-      <button id="bCancelWp">Cancel waypoints</button>
       <button id="bClear">Clear path</button>
       <button id="bSetStart">Move green circle here</button>
       <button id="bResetMap">Reset map origin</button>
-      <label class="chk"><input type="checkbox" id="wpQueue"> queue (add instead of replace)</label>
     </div>
-    <div class="hint" id="navInfo" style="margin-top:6px"></div>
-    <div class="hint" id="mapInfo"></div>
+    <div class="hint" id="mapInfo" style="margin-top:6px"></div>
   </section>
 
   <section>
@@ -124,6 +122,9 @@
       <tr><td>Pose x / y / z (m)</td><td class="v" id="tPose">-</td></tr>
       <tr><td>Heading</td><td class="v" id="tYaw">-</td></tr>
       <tr><td>Mode</td><td class="v" id="tMode">-</td></tr>
+      <tr><td>Step ahead</td><td class="v" id="tStep">-</td></tr>
+      <tr><td>Floor check</td><td class="v" id="tFloor">-</td></tr>
+      <tr><td>Depth trusted</td><td class="v" id="tDepth">-</td></tr>
     </table>
     <h2 style="margin-top:12px">Obstacle clearance</h2>
     <div class="hint">left</div><div class="bar"><div id="cL"></div></div>
@@ -173,7 +174,7 @@ const $ = id => document.getElementById(id);
 let code = localStorage.getItem("code") || "";
 let st = null, lastOk = 0;
 const trail = [];            // [x, z] samples of the phone's path
-let origin = [0, 0];         // where the green circle is drawn (a reference mark only; waypoints use ARCore's own coordinates)
+let origin = [0, 0];         // where the green circle is drawn (a reference mark only; it doesn't change the robot's position)
 
 // ---------- calls ----------
 async function api(path, params) {
@@ -295,7 +296,6 @@ function render() {
   set("tTilt", `${st.pitch.toFixed(1)}° / ${st.roll.toFixed(1)}°`);
   set("tPose", st.pose.map(v => v.toFixed(2)).join(" / "));
   set("tYaw", `${st.yaw.toFixed(0)}°`);
-  set("navInfo", "Navigation: " + (st.nav || "idle") + (st.wp && st.wp.length ? `  (${st.wp.length} waypoint${st.wp.length > 1 ? "s" : ""})` : ""));
   set("tMode", [st.servos ? "servos ON" : "servos off", st.walkTest ? "walk test" : "", st.auto ? "auto" : "",
                 st.level ? "level" : "", st.zero ? "zero" : ""].filter(Boolean).join(", "));
   for (const [id, v] of [["cL", st.clear[0]], ["cC", st.clear[1]], ["cR", st.clear[2]]]) {
@@ -316,26 +316,53 @@ function render() {
   $("bWalk").className = st.walkTest ? "on" : "";
   $("bAuto").className = st.auto ? "on" : "";
   $("bLevel").className = st.level ? "on" : "";
-  $("bGait").className = st.crawl ? "on" : "";
-  $("bGait").textContent = st.crawl ? "Gait: crawl" : "Gait: trot";
+  if (st.depthTrusted !== undefined) {
+    const dt = st.depthTrusted;
+    set("tDepth", `${dt.toFixed(0)}% of the picture trusted (${st.depthAny.toFixed(0)}% has any depth)` +
+        (dt < 25 ? "  - LOW: obstacle and step detection is unreliable" : ""));
+  }
+  if (st.step) {
+    const s = st.step;
+    const pS = $("pStep");
+    const show = s.ahead || s.tall;
+    pS.style.display = show ? "" : "none";
+    pS.className = "pill " + (s.blocking ? "bad" : "warn");
+    if (show) pS.textContent = s.tall ? "TOO TALL ahead" :
+        `STEP ${s.heightMm.toFixed(0)} mm at ${(s.distMm / 10).toFixed(0)} cm` + (s.blocking ? (s.stop ? " - too tall, stopped" : "") : " - stepping up");
+    let msg;
+    if (s.tall) msg = "something tall and close in the top-middle of the picture: cannot step onto it" + (s.blocking && s.stop ? "  (walking blocked)" : "");
+    else if (s.ahead) msg = `${s.heightMm.toFixed(0)} mm high, ${(s.distMm / 10).toFixed(0)} cm ahead: ` +
+        (s.climbable ? (s.climbing ? `stepping up (feet lift ${s.lift.toFixed(0)} mm)` : `reachable (max ${s.climbMax.toFixed(0)} mm)`)
+                     : `taller than ${s.climbMax.toFixed(0)} mm` + (s.blocking ? (s.stop ? "  (walking blocked)" : "  (stop is off)") : ""));
+    else if (s.remembered) msg = `out of sight now, remembered ${(s.rememberedMm / 10).toFixed(0)} cm ahead` +
+        (s.climbing ? `: stepping up (feet lift ${s.lift.toFixed(0)} mm)` : "");
+    else msg = `none (flags anything over ${s.min.toFixed(0)} mm)`;
+    set("tStep", msg);
+    set("tFloor", `floor reads ${s.floorMed.toFixed(0)} mm off, noise ±${s.noise.toFixed(0)} mm, bias ${s.bias.toFixed(0)} mm`);
+    $("bStepStop").className = s.stop ? "on" : "";
+    $("bStepStop").textContent = s.stop ? "Step stop: on" : "Step stop: off";
+  }
+  $("bGait").className = (st.crawl || st.gallop) ? "on" : "";
+  $("bGait").textContent = st.crawl ? "Gait: crawl" : st.gallop ? "Gait: gallop" : "Gait: trot";
   $("bZero").className = st.zero ? "on" : "";
 }
 
 // ---------- buttons ----------
-$("bStop").onclick = () => { drive.vx = 0; drive.wz = 0; act("stop"); };  // "stop" also cancels waypoints
-$("bEnable").onclick = () => act(st && st.servos ? "disable" : "enable");
+$("bStop").onclick = () => { drive.vx = 0; drive.wz = 0; act("stop"); };$("bEnable").onclick = () => act(st && st.servos ? "disable" : "enable");
 $("bWalk").onclick = () => act(st && st.walkTest ? "walktestOff" : "walktest");
 $("bAuto").onclick = () => act(st && st.auto ? "autoOff" : "auto");
 $("bLevel").onclick = () => act(st && st.level ? "levelOff" : "level");
-$("bGait").onclick = () => act(st && st.crawl ? "trot" : "crawl");
+$("bGait").onclick = () => act(st && st.crawl ? "gallop" : st && st.gallop ? "trot" : "crawl");
 $("bZero").onclick = () => act(st && st.zero ? "zeroOff" : "zero");
 $("bCal").onclick = () => act("calibrate");
+$("bStepStop").onclick = () => act(st && st.step && st.step.stop ? "stepstopOff" : "stepstop");
+// Stand on flat floor with nothing ahead, then press: removes the depth sensor's height bias.
+$("bCalFloor").onclick = () => act("calfloor");
 $("bClear").onclick = () => { trail.length = 0; };
 // Restarts ARCore on the phone: position and map start again from zero where the robot is now.
 $("bResetMap").onclick = () => { act("resetmap"); trail.length = 0; origin = [0, 0]; };
 // Puts the green circle where the robot is now (handy for measuring a distance walked).
 $("bSetStart").onclick = () => { if (st && st.pose) origin = [st.pose[0], st.pose[2]]; };
-$("bCancelWp").onclick = () => api("goto", { clear: 1 }).catch(() => {});
 
 // ---------- driving ----------
 // vx: forward +, wz: turn left +. The page re-sends the command 10x a second; the robot treats
@@ -396,18 +423,6 @@ addEventListener("blur", () => { keys.clear(); keyDrive(); });
 
 // ---------- map ----------
 const map = $("map"), mc = map.getContext("2d");
-let mapT = null;                       // last map transform, used to turn a click into a position
-map.addEventListener("click", async e => {
-  if (!mapT) return;
-  const r = map.getBoundingClientRect();
-  const px = (e.clientX - r.left) * map.width / r.width, py = (e.clientY - r.top) * map.height / r.height;
-  const x = mapT.mx + (px - mapT.w / 2) / mapT.scale;
-  const z = mapT.mz + (py - mapT.h / 2) / mapT.scale;
-  try {
-    const res = await api("goto", { x: x.toFixed(2), z: z.toFixed(2), add: $("wpQueue").checked ? 1 : 0 });
-    if (!res.ok) set("navInfo", "Navigation: " + res.msg);
-  } catch (err) { set("navInfo", "Navigation: couldn't reach the robot"); }
-});
 function draw() {
   requestAnimationFrame(draw);
   const w = map.width, h = map.height;
@@ -415,14 +430,12 @@ function draw() {
   mc.fillStyle = "#10131a"; mc.fillRect(0, 0, w, h);
   const cur = trail.length ? trail[trail.length - 1] : [0, 0];
   // fit the path, keeping at least a 2 m window, centred on the robot's start and current spot
-  const wps = (st && st.wp) || [];
-  const pts = trail.concat(wps, [origin]);
+  const pts = trail.concat([origin]);
   let minX = Math.min(-1, ...pts.map(p => p[0])), maxX = Math.max(1, ...pts.map(p => p[0]));
   let minZ = Math.min(-1, ...pts.map(p => p[1])), maxZ = Math.max(1, ...pts.map(p => p[1]));
   const span = Math.max(maxX - minX, maxZ - minZ) * 1.2;
   const scale = Math.min(w, h) / span;
   const mx = (minX + maxX) / 2, mz = (minZ + maxZ) / 2;
-  mapT = { mx, mz, scale, w, h };
   // forward (−z in ARCore) is up the page
   const X = x => w / 2 + (x - mx) * scale, Y = z => h / 2 + (z - mz) * scale;
   // grid, 0.5 m
@@ -434,16 +447,6 @@ function draw() {
   trail.forEach((p, i) => i ? mc.lineTo(X(p[0]), Y(p[1])) : mc.moveTo(X(p[0]), Y(p[1])));
   mc.stroke();
   mc.fillStyle = "#4caf50"; mc.beginPath(); mc.arc(X(origin[0]), Y(origin[1]), 5, 0, 7); mc.fill();
-  if (wps.length) {                            // waypoints: dashed route, numbered markers
-    mc.strokeStyle = "#ff6fae"; mc.fillStyle = "#ff6fae"; mc.lineWidth = 2;
-    mc.setLineDash([6, 5]); mc.beginPath(); mc.moveTo(X(cur[0]), Y(cur[1]));
-    wps.forEach(p => mc.lineTo(X(p[0]), Y(p[1]))); mc.stroke(); mc.setLineDash([]);
-    mc.font = "bold 12px system-ui"; mc.textAlign = "center";
-    wps.forEach((p, i) => {
-      mc.beginPath(); mc.arc(X(p[0]), Y(p[1]), 0.2 * scale, 0, 7); mc.globalAlpha = 0.25; mc.fill(); mc.globalAlpha = 1; mc.stroke();
-      mc.fillStyle = "#fff"; mc.fillText(String(i + 1), X(p[0]), Y(p[1]) + 4); mc.fillStyle = "#ff6fae";
-    });
-  }
   if (st) {                                    // robot marker with heading
     const a = st.yaw * Math.PI / 180, px = X(cur[0]), py = Y(cur[1]);
     mc.save(); mc.translate(px, py); mc.rotate(a);
