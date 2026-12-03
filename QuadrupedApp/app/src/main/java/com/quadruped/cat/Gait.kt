@@ -36,7 +36,9 @@ class Gait {
         val CRAWL_OFFSET = floatArrayOf(0f, 0.5f, 0.25f, 0.75f)   // FL, FR, RL, RR
         val TROT_OFFSET = floatArrayOf(0f, 0.5f, 0.5f, 0f)
         const val GALLOP_HZ = 3.0f
-        const val GALLOP_DUTY = 0.4f
+        const val GALLOP_DUTY = 0.5f           // average; fronts get +extra, rears -extra
+        const val GALLOP_FRONT_DUTY_EXTRA = 0.1f
+        const val GALLOP_FRONT_LIFT = 0.6f     // fronts lift only this fraction of the normal lift
         // Fronts nearly together, rears half a cycle later, each pair slightly staggered.
         val GALLOP_OFFSET = floatArrayOf(0f, 0.08f, 0.5f, 0.58f)
         // Same timing as CRAWL_OFFSET (RR is 0.75 = -0.25 mod 1), written so that blending from
@@ -55,8 +57,16 @@ class Gait {
     private var slow = 0f                   // 0 = trot timing, 1 = crawl timing
     private val stride = FloatArray(4)      // smoothed per-leg stride length (mm, signed)
 
+    /**
+     * Foot x shift (mm, + = forward of the hip) that moves the support toward the centre of mass,
+     * which sits ~30 mm behind the front hips. The rear feet are placed forward so they carry more
+     * of the weight; a little more in the gallop, where the rears do the pushing.
+     */
+    private fun footBias(leg: Int, gal: Float): Float =
+        if (leg >= 2) RobotConfig.REAR_FOOT_FORWARD + RobotConfig.GALLOP_EXTRA_REAR_FORWARD * gal else 0f
+
     /** Servo angles for standing still with every leg at STAND_Z. */
-    fun standAngles(): FloatArray = angles { _ -> Pair(0f, RobotConfig.STAND_Z) }
+    fun standAngles(): FloatArray = angles { l -> Pair(footBias(l, 0f), RobotConfig.STAND_Z) }
 
     /**
      * @param legZOffset per-leg change in leg length (mm, + = longer) used for leveling
@@ -108,13 +118,19 @@ class Gait {
             val p = ((phase + offset) % 1f + 1f) % 1f
             val s = stride[l]
             val activity = min(1f, abs(s) / (RobotConfig.STRIDE_MAX * 0.3f))
-            if (p < duty) {                                      // stance: foot slides back
-                Pair(s / 2f - s * (p / duty) + sway, RobotConfig.STAND_Z + legZOffset[l])
+            // The robot is front heavy: in the gallop the fronts spend most of the cycle on the
+            // ground and are airborne briefly and low, while the rears take the long swing.
+            val front = l < 2
+            val legDuty = duty + (if (front) GALLOP_FRONT_DUTY_EXTRA else -GALLOP_FRONT_DUTY_EXTRA) * gal
+            val legLift = lift * (1f + (if (front) GALLOP_FRONT_LIFT - 1f else 0f) * gal)
+            val bias = footBias(l, gal)
+            if (p < legDuty) {                                   // stance: foot slides back
+                Pair(s / 2f - s * (p / legDuty) + sway + bias, RobotConfig.STAND_Z + legZOffset[l])
             } else {                                             // swing: foot lifts and moves forward
-                val u = (p - duty) / (1f - duty)
+                val u = (p - legDuty) / (1f - legDuty)
                 val x = -s / 2f + s * (1f - cos(PI.toFloat() * u)) / 2f
-                val up = lift * sin(PI.toFloat() * u) * activity
-                Pair(x + sway, RobotConfig.STAND_Z + legZOffset[l] - up)
+                val up = legLift * sin(PI.toFloat() * u) * activity
+                Pair(x + sway + bias, RobotConfig.STAND_Z + legZOffset[l] - up)
             }
         }
     }

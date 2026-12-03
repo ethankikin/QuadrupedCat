@@ -51,9 +51,14 @@ object RobotConfig {
     val JOINT_TRIM_DEG = floatArrayOf(
         0f, kneeTrim(5f),       // FL: knee tip down 5 mm
         0f, kneeTrim(5f),       // FR: knee tip down 5 mm
-        hipTrim(5f), kneeTrim(-5f),   // RL: hip tip down 5 mm, knee tip up 5 mm
-        0f, kneeTrim(-5f)       // RR: knee tip up 5 mm
+        0f, kneeTrim(-5f),            // RL: knee tip up 5 mm
+        hipTrim(8f), kneeTrim(-5f)    // RR: hip tip down 8 mm, knee tip up 5 mm
     )
+
+    // Centre of mass (measured): ~30 mm behind the front hip axes, i.e. ~60 mm ahead of the body
+    // centre, so the fronts carry ~80% of the weight. Rear feet are placed forward to share it.
+    const val REAR_FOOT_FORWARD = 25f
+    const val GALLOP_EXTRA_REAR_FORWARD = 15f
 
     // --- Gait (trot) ---
     const val GAIT_HZ = 3.0f

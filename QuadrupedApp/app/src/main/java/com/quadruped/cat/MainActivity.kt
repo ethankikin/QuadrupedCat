@@ -122,7 +122,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 // Seven buttons no longer fit at the default size: compact them so none gets squashed.
-                for (b in listOf(autoBtn, walkTestBtn, gaitBtn, levelBtn, calibrate, toggle, zeroBtn)) {
+                for (b in listOf(autoBtn, walkTestBtn, levelBtn, calibrate, toggle, zeroBtn)) {
                     b.textSize = 11f
                     b.minWidth = 0; b.minimumWidth = 0
                     b.setPadding(16, 0, 16, 0)
