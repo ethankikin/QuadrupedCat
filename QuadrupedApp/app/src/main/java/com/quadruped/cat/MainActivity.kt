@@ -109,13 +109,13 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 (440 * density).toInt(), (150 * density).toInt(), Gravity.BOTTOM or Gravity.START))
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                addView(autoBtn)
-                addView(walkTestBtn)
-                addView(gaitBtn)
-                addView(levelBtn)
-                addView(calibrate)
-                addView(toggle)
-                addView(zeroBtn)
+                // Seven buttons no longer fit at the default size: compact them so none gets squashed.
+                for (b in listOf(autoBtn, walkTestBtn, gaitBtn, levelBtn, calibrate, toggle, zeroBtn)) {
+                    b.textSize = 11f
+                    b.minWidth = 0; b.minimumWidth = 0
+                    b.setPadding(16, 0, 16, 0)
+                    addView(b)
+                }
             }, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.END))
