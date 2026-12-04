@@ -49,6 +49,11 @@ class Controller(private val arduino: ArduinoLink, private val tilt: TiltSensor)
         get() = gait.gallop
         set(v) { gait.gallop = v }
 
+    /** Conveyor-belt walk: always three feet pushing back, one foot at a time jumps forward. */
+    var conveyor: Boolean
+        get() = gait.conveyor
+        set(v) { gait.conveyor = v }
+
     /** High-step walk for grass and carpet (triangular foot path, tip twice as high as the base is wide). */
     var highStep: Boolean
         get() = gait.highStep
@@ -166,7 +171,7 @@ class Controller(private val arduino: ArduinoLink, private val tilt: TiltSensor)
                     gait.step(dt, if (stale) Command.STOP else command, legOffset)
                 }
                 // Ease every joint toward its target so no servo is ever asked for a sudden jump.
-                val tau = if (crawl && !highStep) OUTPUT_TAU_S else 0.015f   // fast gaits need a quick response
+                val tau = if (crawl && !highStep && !conveyor) OUTPUT_TAU_S else 0.015f   // fast gaits need a quick response
                 val k = 1f - Math.exp((-dt / tau).toDouble()).toFloat()
                 for (i in 0 until 8) filtered[i] = if (wasEnabled) filtered[i] + (angles[i] - filtered[i]) * k else angles[i]
                 lastAngles = trimmed(filtered)

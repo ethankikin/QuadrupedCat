@@ -36,6 +36,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private lateinit var walkTestBtn: Button
     private lateinit var levelBtn: Button
     private lateinit var gaitBtn: Button
+    private lateinit var convBtn: Button
     private lateinit var autoBtn: Button
     /** When true the legs follow the depth planner's commands; off by default so the robot stays put. */
     @Volatile private var autoDrive = false
@@ -114,6 +115,10 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             text = "Level: off"
             setOnClickListener { setLevel(!controller.balance) }
         }
+        convBtn = Button(this).apply {
+            text = "Conveyor: off"
+            setOnClickListener { setConveyor(!controller.conveyor) }
+        }
         gaitBtn = Button(this).apply {
             text = "High step: off"
             setOnClickListener { setHighStep(!controller.highStep) }
@@ -138,7 +143,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 // Seven buttons no longer fit at the default size: compact them so none gets squashed.
-                for (b in listOf(autoBtn, walkTestBtn, gaitBtn, levelBtn, calibrate, toggle, zeroBtn)) {
+                for (b in listOf(autoBtn, walkTestBtn, convBtn, gaitBtn, levelBtn, calibrate, toggle, zeroBtn)) {
                     b.textSize = 11f
                     b.minWidth = 0; b.minimumWidth = 0
                     b.setPadding(16, 0, 16, 0)
@@ -177,6 +182,11 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private fun setGait(name: String) {
         controller.crawl = name == "crawl"
         controller.gallop = name == "gallop"
+    }
+
+    private fun setConveyor(on: Boolean) {
+        controller.conveyor = on
+        runOnUiThread { convBtn.text = if (on) "Conveyor: ON" else "Conveyor: off" }
     }
 
     private fun setHighStep(on: Boolean) {
@@ -246,6 +256,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 "gallop" -> setGait("gallop")
                 "fallguard" -> controller.fallGuard = true
                 "fallguardOff" -> controller.fallGuard = false
+                "conveyor" -> setConveyor(true)
+                "conveyorOff" -> setConveyor(false)
                 "highstep" -> setHighStep(true)
                 "highstepOff" -> setHighStep(false)
                 "calibrate" -> tilt.calibrate()
@@ -366,6 +378,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             put("crawl", controller.crawl)
             put("gallop", controller.gallop)
             put("highStep", controller.highStep)
+            put("conveyor", controller.conveyor)
             put("fallGuard", controller.fallGuard)
             put("fallEvents", controller.fallEvents)
             put("autoResets", resetCount)
@@ -549,7 +562,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val stepBlock = stepStop && stepDetector.blocking
         // A step the legs can reach: lift the feet higher and keep walking. The step drops out of
         // the camera's view before the feet reach it, so it is remembered and counted down.
-        val gaitHz = if (controller.crawl && !controller.highStep) 1.0f else RobotConfig.GAIT_HZ
+        val gaitHz = if ((controller.crawl || controller.conveyor) && !controller.highStep) 1.0f else RobotConfig.GAIT_HZ
         stepDetector.track(nowMs, tracking, p[0], p[2], yawDeg, prevVx * RobotConfig.STRIDE_MAX * gaitHz)
         controller.climbHeight = if (stepDetector.climbing) stepDetector.climbHeightMm else 0f
 

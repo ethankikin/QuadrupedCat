@@ -25,7 +25,15 @@ class Gait {
      * with a short airborne-looking moment between. 3 Hz. Ignored while crawl is on.
      */
     @Volatile var gallop = false
-    private var gal = 0f                    // 0 = off, 1 = gallop timing (eased)
+
+    /**
+     * Conveyor belt: three feet are always on the ground sliding back at the same steady speed
+     * (so the body is always being pushed forward), and one foot at a time jumps forward quickly
+     * to start its next stroke. Never two feet in the air together. Body sway keeps the weight
+     * over the three feet that are down.
+     */
+    @Volatile var conveyor = false
+    private var gal = 0f                   // 0 = off, 1 = gallop timing (eased)
 
     /**
      * High step, for grass and carpet: short strides and a triangular foot path, straight up and
@@ -40,7 +48,9 @@ class Gait {
         const val CRAWL_HZ = 0.8f
         const val CRAWL_DUTY = 0.75f        // fraction of the cycle each foot is on the ground
         const val NINJA_STRIDE_MM = 120f    // foot travel per stride (the leg's reach limits it)
-        const val NINJA_LIFT_MM = 55f       // swing height; 35 left the feet scuffing when walking forward
+        const val CONV_HZ = 1.2f            // strokes per second for each foot
+        const val CONV_LIFT_MM = 45f        // height of each quick forward jump
+        const val NINJA_LIFT_MM = 55f      // swing height; 35 left the feet scuffing when walking forward
         // The centre of mass is ~60 mm ahead of the body centre, so while a front foot is up the
         // body must move well back over the other three feet (feet forward); a rear foot needs little.
         const val SWAY_FRONT_MM = 45f
@@ -88,7 +98,7 @@ class Gait {
 
     /** Servo angles for standing still with every leg at STAND_Z. */
     fun standAngles(): FloatArray {
-        val s = if (crawl && !highStep) 1f else 0f
+        val s = if ((crawl || conveyor) && !highStep) 1f else 0f
         return angles { l -> Pair(footBias(l, 0f, s), RobotConfig.STAND_Z) }
     }
 
@@ -115,7 +125,7 @@ class Gait {
         // and right strokes are mirrored and the pairs are half a cycle apart); that is how a trot
         // turns. [slow] eases 0..1 so a change of timing doesn't jerk.
         val turningOnSpot = abs(cmd.vx) < 0.2f && abs(cmd.wz) > 0.3f
-        val wantSlow = crawl && !highStep && !turningOnSpot
+        val wantSlow = (crawl || conveyor) && !highStep && !turningOnSpot
         slow += ((if (wantSlow) 1f else 0f) - slow) * (1f - exp(-dt / 0.4f))
 
         val wantGal = gallop && !wantSlow && !turningOnSpot
@@ -123,14 +133,15 @@ class Gait {
 
         // Keep cycling until the stride has faded out so the feet settle onto the ground.
         if (moving || stride.any { abs(it) > 1f }) {
-            val slowHz = if (turningOnSpot) TURN_HZ else CRAWL_HZ
+            val slowHz = if (turningOnSpot) TURN_HZ else if (conveyor && !crawl) CONV_HZ else CRAWL_HZ
             var hz = RobotConfig.GAIT_HZ + (slowHz - RobotConfig.GAIT_HZ) * slow
             hz += (GALLOP_HZ - hz) * gal
             hz += (HIGH_HZ - hz) * hs
             phase = (phase + hz * dt) % 1f
         }
 
-        val baseLift = RobotConfig.STEP_HEIGHT + (NINJA_LIFT_MM - RobotConfig.STEP_HEIGHT) * slow
+        val slowLift = if (conveyor && !crawl) CONV_LIFT_MM else NINJA_LIFT_MM
+        val baseLift = RobotConfig.STEP_HEIGHT + (slowLift - RobotConfig.STEP_HEIGHT) * slow
         val liftTarget = if (climbHeightMm > 0f)
             (climbHeightMm + RobotConfig.CLIMB_MARGIN_MM)
                 .coerceIn(baseLift, RobotConfig.MAX_LIFT_MM)
@@ -164,11 +175,13 @@ class Gait {
                 // bell for the lift, so nothing starts or stops abruptly. Others: cosine/sine.
                 val xCos = -s / 2f + s * (1f - cos(PI.toFloat() * u)) / 2f
                 val xMj = -s / 2f + s * (u * u * u * (10f - 15f * u + 6f * u * u))
-                val xSmooth = xCos + (xMj - xCos) * slow
+                // The conveyor's jump is the plain quick cosine/sine hop, not the eased crawl motion.
+                val ease = if (conveyor && !crawl) 0f else slow
+                val xSmooth = xCos + (xMj - xCos) * ease
                 val q = u * (1f - u)
                 val upCos = legLift * sin(PI.toFloat() * u)
                 val upBell = legLift * 64f * q * q * q
-                val upSmooth = (upCos + (upBell - upCos) * slow) * activity
+                val upSmooth = (upCos + (upBell - upCos) * ease) * activity
                 // High step: the foot goes up to a tip (twice the base width high) and back down.
                 val xTri = -s / 2f + s * u
                 val upTri = min(2f * abs(s), RobotConfig.MAX_LIFT_MM) * (1f - abs(2f * u - 1f))
