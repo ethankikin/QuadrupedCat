@@ -9,7 +9,22 @@ import android.os.SystemClock
 class Controller(private val arduino: ArduinoLink, private val tilt: TiltSensor) {
     private companion object {
         const val STAND_UP_MS = 2000L      // time to rise from the zero pose to standing
+        const val OUTPUT_TAU_S = 0.05f     // low-pass on the joint angles: smooths corners in the gait
+        const val FALL_HOLD_MS = 700L            // how long all joints stay at 0 after a fall is detected
+        const val FALL_COOLDOWN_MS = 2000L       // no new trigger for this long after the hold ends
+        const val FALL_PITCH_RAD = 0.30f         // nose down more than ~17 deg from level
+        const val FALL_EARLY_PITCH_RAD = 0.14f   // ...or more than ~8 deg and still dropping fast
+        const val FALL_RATE_RAD_S = 0.9f         // ~50 deg/s
     }
+    private val filtered = FloatArray(8)
+    private var prevPitch = 0f
+    private var rateFilt = 0f
+    private var fallUntil = 0L
+
+    /** Fall guard on/off (on by default). Needs the tilt calibrated with the robot standing level. */
+    @Volatile var fallGuard = true
+    /** How many times the fall guard has fired since the app started. */
+    @Volatile var fallEvents = 0; private set
 
     private val gait = Gait()
 
@@ -33,6 +48,11 @@ class Controller(private val arduino: ArduinoLink, private val tilt: TiltSensor)
     var gallop: Boolean
         get() = gait.gallop
         set(v) { gait.gallop = v }
+
+    /** High-step walk for grass and carpet (triangular foot path, tip twice as high as the base is wide). */
+    var highStep: Boolean
+        get() = gait.highStep
+        set(v) { gait.highStep = v }
 
     /** Tilt leveling. Off by default: it relies on the phone mounting assumed in TiltSensor. */
     @Volatile var balance = false
@@ -112,6 +132,28 @@ class Controller(private val arduino: ArduinoLink, private val tilt: TiltSensor)
                 }
                 if (!balance) { integralPitch = 0f; integralRoll = 0f }
 
+                // Fall guard: the nose is dropping toward the ground, or already well down. Drop every
+                // joint to 0 for FALL_HOLD_MS (the body goes down onto its belly), then stand up again.
+                val pitchRate = (pitch - prevPitch) / dt
+                prevPitch = pitch
+                rateFilt += (pitchRate - rateFilt) * 0.3f
+                val rampDone = (now - rampStartMs) > STAND_UP_MS
+                if (fallGuard && rampDone && now > fallUntil + FALL_COOLDOWN_MS &&
+                    (pitch < -FALL_PITCH_RAD || (pitch < -FALL_EARLY_PITCH_RAD && rateFilt < -FALL_RATE_RAD_S))) {
+                    fallUntil = now + FALL_HOLD_MS
+                    fallEvents++
+                }
+                if (now < fallUntil) {
+                    lastAngles = FloatArray(8)
+                    for (i in 0 until 8) filtered[i] = 0f
+                    arduino.sendAngles(lastAngles, force = true)
+                    wasEnabled = true
+                    rampStartMs = now - 1200L          // when released, stand up from this pose in under a second
+                    val sleepF = periodMs - (SystemClock.elapsedRealtime() - now)
+                    if (sleepF > 0) Thread.sleep(sleepF)
+                    continue
+                }
+
                 val stale = now - commandMs > RobotConfig.COMMAND_TIMEOUT_MS
                 val rampT = (now - rampStartMs) / STAND_UP_MS.toFloat()
                 val angles = if (rampT < 1f) {
@@ -123,7 +165,11 @@ class Controller(private val arduino: ArduinoLink, private val tilt: TiltSensor)
                 } else {
                     gait.step(dt, if (stale) Command.STOP else command, legOffset)
                 }
-                lastAngles = trimmed(angles)
+                // Ease every joint toward its target so no servo is ever asked for a sudden jump.
+                val tau = if (crawl && !highStep) OUTPUT_TAU_S else 0.015f   // fast gaits need a quick response
+                val k = 1f - Math.exp((-dt / tau).toDouble()).toFloat()
+                for (i in 0 until 8) filtered[i] = if (wasEnabled) filtered[i] + (angles[i] - filtered[i]) * k else angles[i]
+                lastAngles = trimmed(filtered)
                 arduino.sendAngles(lastAngles)
                 wasEnabled = true
             } else if (wasEnabled) {

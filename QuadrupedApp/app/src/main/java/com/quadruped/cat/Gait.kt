@@ -18,7 +18,7 @@ class Gait {
      * false = trot (diagonal pairs, fast). true = crawl: one leg at a time, three feet always on
      * the ground, order RR, FR, RL, FL. The body is also swayed over the three standing feet.
      */
-    @Volatile var crawl = false
+    @Volatile var crawl = false     // the default walk is the fast, wide trot (the slow crawl is still here)
 
     /**
      * Gallop (bound): the front pair and rear pair each move almost together, half a cycle apart,
@@ -27,14 +27,34 @@ class Gait {
     @Volatile var gallop = false
     private var gal = 0f                    // 0 = off, 1 = gallop timing (eased)
 
+    /**
+     * High step, for grass and carpet: short strides and a triangular foot path, straight up and
+     * straight down, whose tip is twice as high as the base is wide (the tip is limited to
+     * MAX_LIFT_MM, so the base is HIGH_BASE_MM). Trot timing.
+     */
+    @Volatile var highStep = false
+    private var hs = 0f                     // 0 = normal path, 1 = high step (eased)
+
     private companion object {
-        const val CRAWL_HZ = 1.6f
+        // "Silent ninja" walk: one foot at a time, long slow strides, low feet, every movement eased.
+        const val CRAWL_HZ = 0.8f
         const val CRAWL_DUTY = 0.75f        // fraction of the cycle each foot is on the ground
-        const val SWAY_MM = 12f             // how far the body shifts over the support triangle
+        const val NINJA_STRIDE_MM = 120f    // foot travel per stride (the leg's reach limits it)
+        const val NINJA_LIFT_MM = 55f       // swing height; 35 left the feet scuffing when walking forward
+        // The centre of mass is ~60 mm ahead of the body centre, so while a front foot is up the
+        // body must move well back over the other three feet (feet forward); a rear foot needs little.
+        const val SWAY_FRONT_MM = 45f
+        const val SWAY_REAR_MM = 8f
         const val SWAY_WIDTH = 0.3f         // phase half-width of each sway bump (wider = smoother)
-        const val TURN_HZ = 2.0f           // step rate when turning on the spot
+        const val TURN_HZ = 1.5f           // step rate when turning on the spot
         val CRAWL_OFFSET = floatArrayOf(0f, 0.5f, 0.25f, 0.75f)   // FL, FR, RL, RR
         val TROT_OFFSET = floatArrayOf(0f, 0.5f, 0.5f, 0f)
+        // Trot: each foot is on the ground for this share of the cycle (slow, 0.5 would be equal
+        // time) and in the air for the rest, so the foot swings back to the start quickly. The
+        // two diagonal pairs overlap on the ground for (2 * duty - 1) of the cycle.
+        const val TROT_DUTY = 0.72f
+        const val HIGH_HZ = 2.5f
+        val HIGH_BASE_MM = RobotConfig.MAX_LIFT_MM / 2f      // base width; the tip is twice this high
         const val GALLOP_HZ = 3.0f
         const val GALLOP_DUTY = 0.5f           // average; fronts get +extra, rears -extra
         const val GALLOP_FRONT_DUTY_EXTRA = 0.1f
@@ -62,11 +82,15 @@ class Gait {
      * which sits ~30 mm behind the front hips. The rear feet are placed forward so they carry more
      * of the weight; a little more in the gallop, where the rears do the pushing.
      */
-    private fun footBias(leg: Int, gal: Float): Float =
-        if (leg >= 2) RobotConfig.REAR_FOOT_FORWARD + RobotConfig.GALLOP_EXTRA_REAR_FORWARD * gal else 0f
+    private fun footBias(leg: Int, gal: Float, slowV: Float): Float =
+        if (leg >= 2) (RobotConfig.REAR_FOOT_FORWARD * (1f - slowV) +
+            RobotConfig.GALLOP_EXTRA_REAR_FORWARD * gal) else 0f
 
     /** Servo angles for standing still with every leg at STAND_Z. */
-    fun standAngles(): FloatArray = angles { l -> Pair(footBias(l, 0f), RobotConfig.STAND_Z) }
+    fun standAngles(): FloatArray {
+        val s = if (crawl && !highStep) 1f else 0f
+        return angles { l -> Pair(footBias(l, 0f, s), RobotConfig.STAND_Z) }
+    }
 
     /**
      * @param legZOffset per-leg change in leg length (mm, + = longer) used for leveling
@@ -74,11 +98,15 @@ class Gait {
      */
     fun step(dt: Float, cmd: Command, legZOffset: FloatArray): FloatArray {
         val moving = max(abs(cmd.vx), abs(cmd.wz)) > 0.05f
-        val smooth = 1f - exp(-dt / 0.15f)
+        val smooth = 1f - exp(-dt / (0.15f + 0.2f * slow))      // slower speed changes in the crawl
+        hs += ((if (highStep) 1f else 0f) - hs) * (1f - exp(-dt / 0.4f))
         for (l in 0 until 4) {
             val side = if (l % 2 == 0) 1f else -1f              // left legs +, right legs -
             val legVx = (cmd.vx - side * cmd.wz).coerceIn(-1f, 1f)
-            val scale = if (l >= 2) RobotConfig.REAR_STRIDE_SCALE else 1f
+            val trotScale = if (l >= 2) RobotConfig.REAR_STRIDE_SCALE else 1f
+            val normalScale = trotScale + (NINJA_STRIDE_MM / RobotConfig.STRIDE_MAX - trotScale) * slow
+            val highScale = HIGH_BASE_MM / RobotConfig.STRIDE_MAX
+            val scale = normalScale + (highScale - normalScale) * hs
             val target = if (moving) legVx * RobotConfig.STRIDE_MAX * scale else 0f
             stride[l] += (target - stride[l]) * smooth
         }
@@ -87,7 +115,7 @@ class Gait {
         // and right strokes are mirrored and the pairs are half a cycle apart); that is how a trot
         // turns. [slow] eases 0..1 so a change of timing doesn't jerk.
         val turningOnSpot = abs(cmd.vx) < 0.2f && abs(cmd.wz) > 0.3f
-        val wantSlow = crawl
+        val wantSlow = crawl && !highStep && !turningOnSpot
         slow += ((if (wantSlow) 1f else 0f) - slow) * (1f - exp(-dt / 0.4f))
 
         val wantGal = gallop && !wantSlow && !turningOnSpot
@@ -95,19 +123,21 @@ class Gait {
 
         // Keep cycling until the stride has faded out so the feet settle onto the ground.
         if (moving || stride.any { abs(it) > 1f }) {
-            val slowHz = if (crawl) CRAWL_HZ else TURN_HZ
+            val slowHz = if (turningOnSpot) TURN_HZ else CRAWL_HZ
             var hz = RobotConfig.GAIT_HZ + (slowHz - RobotConfig.GAIT_HZ) * slow
             hz += (GALLOP_HZ - hz) * gal
+            hz += (HIGH_HZ - hz) * hs
             phase = (phase + hz * dt) % 1f
         }
 
+        val baseLift = RobotConfig.STEP_HEIGHT + (NINJA_LIFT_MM - RobotConfig.STEP_HEIGHT) * slow
         val liftTarget = if (climbHeightMm > 0f)
             (climbHeightMm + RobotConfig.CLIMB_MARGIN_MM)
-                .coerceIn(RobotConfig.STEP_HEIGHT, RobotConfig.MAX_LIFT_MM)
-        else RobotConfig.STEP_HEIGHT
+                .coerceIn(baseLift, RobotConfig.MAX_LIFT_MM)
+        else baseLift
         lift += (liftTarget - lift) * (1f - exp(-dt / 0.2f))
 
-        val duty = 0.5f + (CRAWL_DUTY - 0.5f) * slow + (GALLOP_DUTY - 0.5f) * gal
+        val duty = TROT_DUTY + (CRAWL_DUTY - TROT_DUTY) * slow + (GALLOP_DUTY - TROT_DUTY) * gal
         val maxStride = stride.maxOf { abs(it) }
         val sway = if (slow > 0.01f) {
             slow * bodySway(min(1f, maxStride / (RobotConfig.STRIDE_MAX * 0.3f)))
@@ -118,20 +148,32 @@ class Gait {
                 (GALLOP_OFFSET[l] - TROT_OFFSET[l]) * gal
             val p = ((phase + offset) % 1f + 1f) % 1f
             val s = stride[l]
-            val activity = min(1f, abs(s) / (RobotConfig.STRIDE_MAX * 0.3f))
+            val activity = min(1f, abs(s) / (RobotConfig.STRIDE_MAX * (0.3f + (HIGH_BASE_MM / RobotConfig.STRIDE_MAX - 0.3f) * hs)))
             // The robot is front heavy: in the gallop the fronts spend most of the cycle on the
             // ground and are airborne briefly and low, while the rears take the long swing.
             val front = l < 2
             val legDuty = duty + (if (front) GALLOP_FRONT_DUTY_EXTRA else -GALLOP_FRONT_DUTY_EXTRA) * gal
             val legLift = lift * (1f + (if (front) GALLOP_FRONT_LIFT - 1f else 0f) * gal) *
                 (if (front) 1f else RobotConfig.REAR_LIFT_SCALE)
-            val bias = footBias(l, gal)
+            val bias = footBias(l, gal, slow)
             if (p < legDuty) {                                   // stance: foot slides back
                 Pair(s / 2f - s * (p / legDuty) + sway + bias, RobotConfig.STAND_Z + legZOffset[l])
             } else {                                             // swing: foot lifts and moves forward
                 val u = (p - legDuty) / (1f - legDuty)
-                val x = -s / 2f + s * (1f - cos(PI.toFloat() * u)) / 2f
-                val up = legLift * sin(PI.toFloat() * u) * activity
+                // Crawl: minimum-jerk forward motion (starts and ends at rest) and a flat-topped
+                // bell for the lift, so nothing starts or stops abruptly. Others: cosine/sine.
+                val xCos = -s / 2f + s * (1f - cos(PI.toFloat() * u)) / 2f
+                val xMj = -s / 2f + s * (u * u * u * (10f - 15f * u + 6f * u * u))
+                val xSmooth = xCos + (xMj - xCos) * slow
+                val q = u * (1f - u)
+                val upCos = legLift * sin(PI.toFloat() * u)
+                val upBell = legLift * 64f * q * q * q
+                val upSmooth = (upCos + (upBell - upCos) * slow) * activity
+                // High step: the foot goes up to a tip (twice the base width high) and back down.
+                val xTri = -s / 2f + s * u
+                val upTri = min(2f * abs(s), RobotConfig.MAX_LIFT_MM) * (1f - abs(2f * u - 1f))
+                val x = xSmooth + (xTri - xSmooth) * hs
+                val up = upSmooth + (upTri - upSmooth) * hs
                 Pair(x + sway + bias, RobotConfig.STAND_Z + legZOffset[l] - up)
             }
         }
@@ -151,10 +193,10 @@ class Gait {
             if (d < SWAY_WIDTH) {
                 val w = cos(PI.toFloat() / 2f * d / SWAY_WIDTH)
                 val front = l < 2                                  // FL, FR
-                shift += (if (front) 1f else -1f) * w * w
+                shift += (if (front) SWAY_FRONT_MM else -SWAY_REAR_MM) * w * w
             }
         }
-        return shift * SWAY_MM * activity
+        return shift * activity
     }
 
     /** Builds the 8-angle array from a per-leg (x forward, z down) foot target in mm. */

@@ -82,6 +82,7 @@
       <button id="bWalk">Walk test</button>
       <button id="bAuto">Auto (depth)</button>
       <button id="bLevel">Level</button>
+      <button id="bHigh">High step: off</button>
       <button id="bZero">All to 0</button>
       <button id="bCal">Calibrate level</button>
       <button id="bStepStop">Step stop</button>
@@ -341,6 +342,8 @@ function render() {
     $("bStepStop").className = s.stop ? "on" : "";
     $("bStepStop").textContent = s.stop ? "Step stop: on" : "Step stop: off";
   }
+  $("bHigh").className = st.highStep ? "on" : "";
+  $("bHigh").textContent = st.highStep ? "High step: ON" : "High step: off";
   $("bZero").className = st.zero ? "on" : "";
 }
 
@@ -349,6 +352,7 @@ $("bStop").onclick = () => { drive.vx = 0; drive.wz = 0; act("stop"); };$("bEnab
 $("bWalk").onclick = () => act(st && st.walkTest ? "walktestOff" : "walktest");
 $("bAuto").onclick = () => act(st && st.auto ? "autoOff" : "auto");
 $("bLevel").onclick = () => act(st && st.level ? "levelOff" : "level");
+$("bHigh").onclick = () => act(st && st.highStep ? "highstepOff" : "highstep");
 $("bZero").onclick = () => act(st && st.zero ? "zeroOff" : "zero");
 $("bCal").onclick = () => act("calibrate");
 $("bStepStop").onclick = () => act(st && st.step && st.step.stop ? "stepstopOff" : "stepstop");

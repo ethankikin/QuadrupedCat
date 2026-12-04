@@ -20,7 +20,7 @@ import java.nio.ShortBuffer
 class StepDetector {
     companion object {
         /** Taller than the swing lift can clear, plus a margin for depth noise. */
-        const val STEP_MIN_MM = RobotConfig.STEP_HEIGHT - 5f
+        const val STEP_MIN_MM = 40f
         /** Above this it is a wall, not a step. */
         const val STEP_MAX_MM = 160f
         const val NEAR_MM = 100f

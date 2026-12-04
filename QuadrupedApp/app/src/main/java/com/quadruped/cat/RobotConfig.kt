@@ -11,7 +11,7 @@ object RobotConfig {
     const val L1 = 90f            // hip joint to knee joint (measured: 9 cm)
     const val L2 = 80f            // knee joint to foot (measured: 8 cm)
     const val HIP_GROUND_REST = 16f   // hip axis height above ground with the body resting on it (measured)
-    const val STAND_Z = 120f      // hip-to-foot vertical distance when standing (< L1 + L2); chosen by user
+    const val STAND_Z = 105f      // hip-to-foot vertical distance when standing (< L1 + L2); was 120, lowered for a lower centre of gravity
     // Hip (logical angle, 0..135): rotates in the fore-aft plane. 0 = upper leg horizontal pointing
     // backward, 90 = straight down, 135 = 45 deg forward of vertical. On the left side it turns
     // clockwise as seen from the robot's left.
@@ -61,19 +61,19 @@ object RobotConfig {
     // The rear legs were seen moving only ~60% as much as the fronts (lightly loaded, so they lag
     // and slip). Every stance foot must slide back at body speed or it drags, so the rears are
     // commanded more to make up the difference.
-    const val REAR_STRIDE_SCALE = 1.4f
+    const val REAR_STRIDE_SCALE = 1.1f
     const val REAR_LIFT_SCALE = 1.2f
     const val GALLOP_EXTRA_REAR_FORWARD = 15f
 
     // --- Gait (trot) ---
-    const val GAIT_HZ = 3.0f
-    const val STRIDE_MAX = 110f   // foot travel front-to-back at full command (was 50, then 80)
-    const val STEP_HEIGHT = 60f // foot lift during swing
+    const val GAIT_HZ = 1.5f
+    const val STRIDE_MAX = 150f   // foot travel front-to-back at full command (was 50, 80, 110)
+    const val STEP_HEIGHT = 50f// foot lift during swing
     // Climbing: when the depth camera sees a step the legs can reach, the swing lift is raised to
     // the step's height plus a margin instead of stopping. Higher than CLIMB_MAX_MM it stops.
-    const val CLIMB_MAX_MM = 65f      // tallest step it will try to step onto
+    const val CLIMB_MAX_MM = 55f     // tallest step it will try to step onto
     const val CLIMB_MARGIN_MM = 15f   // extra foot clearance above the step edge
-    const val MAX_LIFT_MM = 80f       // never lift a foot higher than this (leg geometry / body clearance)
+    const val MAX_LIFT_MM = 70f      // never lift a foot higher than this (leg geometry / body clearance)
 
     // --- Balance (leveling by adjusting leg lengths) ---
     const val BALANCE_KP = 0.3f           // mm of leg length per mm of lever arm per rad of tilt

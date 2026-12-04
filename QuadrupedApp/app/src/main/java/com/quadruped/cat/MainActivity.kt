@@ -115,8 +115,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             setOnClickListener { setLevel(!controller.balance) }
         }
         gaitBtn = Button(this).apply {
-            text = "Gait: trot"
-            setOnClickListener { setGait(nextGait()) }
+            text = "High step: off"
+            setOnClickListener { setHighStep(!controller.highStep) }
         }
         zeroBtn = Button(this).apply {
             text = "All to 0"
@@ -138,7 +138,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 // Seven buttons no longer fit at the default size: compact them so none gets squashed.
-                for (b in listOf(autoBtn, walkTestBtn, levelBtn, calibrate, toggle, zeroBtn)) {
+                for (b in listOf(autoBtn, walkTestBtn, gaitBtn, levelBtn, calibrate, toggle, zeroBtn)) {
                     b.textSize = 11f
                     b.minWidth = 0; b.minimumWidth = 0
                     b.setPadding(16, 0, 16, 0)
@@ -177,13 +177,11 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private fun setGait(name: String) {
         controller.crawl = name == "crawl"
         controller.gallop = name == "gallop"
-        runOnUiThread { gaitBtn.text = "Gait: $name" }
     }
 
-    private fun nextGait() = when {
-        controller.crawl -> "gallop"
-        controller.gallop -> "trot"
-        else -> "crawl"
+    private fun setHighStep(on: Boolean) {
+        controller.highStep = on
+        runOnUiThread { gaitBtn.text = if (on) "High step: ON" else "High step: off" }
     }
 
     private fun setZero(on: Boolean) {
@@ -246,6 +244,10 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 "crawl" -> setCrawl(true)
                 "trot" -> setCrawl(false)
                 "gallop" -> setGait("gallop")
+                "fallguard" -> controller.fallGuard = true
+                "fallguardOff" -> controller.fallGuard = false
+                "highstep" -> setHighStep(true)
+                "highstepOff" -> setHighStep(false)
                 "calibrate" -> tilt.calibrate()
                 else -> return "unknown action"
             }
@@ -363,6 +365,9 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             put("walkTest", walkTest)
             put("crawl", controller.crawl)
             put("gallop", controller.gallop)
+            put("highStep", controller.highStep)
+            put("fallGuard", controller.fallGuard)
+            put("fallEvents", controller.fallEvents)
             put("autoResets", resetCount)
             put("auto", autoDrive)
             put("level", controller.balance)
@@ -544,7 +549,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val stepBlock = stepStop && stepDetector.blocking
         // A step the legs can reach: lift the feet higher and keep walking. The step drops out of
         // the camera's view before the feet reach it, so it is remembered and counted down.
-        val gaitHz = if (controller.crawl) 1.6f else RobotConfig.GAIT_HZ
+        val gaitHz = if (controller.crawl && !controller.highStep) 1.0f else RobotConfig.GAIT_HZ
         stepDetector.track(nowMs, tracking, p[0], p[2], yawDeg, prevVx * RobotConfig.STRIDE_MAX * gaitHz)
         controller.climbHeight = if (stepDetector.climbing) stepDetector.climbHeightMm else 0f
 
